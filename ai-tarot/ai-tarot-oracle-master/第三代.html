@@ -1,0 +1,435 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <title>隔空施法 - 终极多模态感官版 (视觉+听觉+粒子)</title>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/postprocessing/EffectComposer.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/postprocessing/RenderPass.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/shaders/CopyShader.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/shaders/LuminosityHighPassShader.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/postprocessing/ShaderPass.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/postprocessing/UnrealBloomPass.js"></script>
+    <style>
+        body, html { margin: 0; padding: 0; width: 100%; height: 100%; background-color: #010103; overflow: hidden; font-family: 'Segoe UI', sans-serif; }
+        .input_video { display: none; }
+        #webgl-container { position: absolute; top: 0; left: 0; width: 100%; height: 100%; z-index: 1; }
+        
+        #ui-panel {
+            position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+            background: rgba(10, 8, 20, 0.85); border: 1px solid rgba(0, 229, 255, 0.4);
+            padding: 30px 40px; border-radius: 16px; color: #fff; width: 340px;
+            box-shadow: 0 0 40px rgba(0, 229, 255, 0.2); backdrop-filter: blur(12px);
+            z-index: 100; text-align: center; transition: all 0.5s;
+        }
+        #ui-panel h2 { margin: 0 0 25px 0; color: #00e5ff; font-weight: 300; letter-spacing: 2px; }
+        .warning { font-size: 12px; color: #ffaa00; margin-bottom: 20px; }
+        input[type="text"] { width: 100%; padding: 10px; background: rgba(0,0,0,0.6); color: #00e5ff; border: 1px solid rgba(0, 229, 255, 0.4); border-radius: 6px; outline: none; margin-bottom: 15px; font-size: 15px; text-align: center; }
+        #start-btn {
+            width: 100%; padding: 14px; background: #00e5ff; color: #000;
+            border: none; border-radius: 8px; font-size: 15px; font-weight: bold; cursor: pointer; transition: 0.3s;
+        }
+        #start-btn:hover { background: #fff; box-shadow: 0 0 25px rgba(255, 255, 255, 0.8); }
+        #loading-text { position: absolute; top: 40px; left: 50%; transform: translateX(-50%); color: #00e5ff; font-family: monospace; font-size: 15px; text-shadow: 0 0 10px #00e5ff; pointer-events: none; z-index: 50; display: none; }
+    </style>
+</head>
+<body>
+
+    <div id="ui-panel">
+        <h2>多模态法阵引擎</h2>
+        <div class="warning">⚠️ 强烈建议戴上耳机，体验低频共鸣音效</div>
+        <input type="text" id="input-runes" value="天动万象★急急如律令">
+        <button id="start-btn">激活视听神经链路</button>
+    </div>
+
+    <div id="loading-text">正在初始化 WebGL 后期泛光与音频振荡器...</div>
+    <video class="input_video"></video>
+    <div id="webgl-container"></div>
+
+    <script>
+        const videoElement = document.getElementsByClassName('input_video')[0];
+        const container = document.getElementById('webgl-container');
+        const uiPanel = document.getElementById('ui-panel');
+        const loadingText = document.getElementById('loading-text');
+        
+        let isEngineActive = false;
+        let customRuneText = document.getElementById('input-runes').value;
+        document.getElementById('input-runes').addEventListener('input', (e) => {
+            customRuneText = e.target.value; updateTextures();
+        });
+
+        // ================= 1. Web Audio API 频域合成器 (核心打击感) =================
+        let audioCtx, masterGain, subBassOsc, resonanceOsc, resonanceGain;
+        
+        function initAudioEngine() {
+            const AudioContext = window.AudioContext || window.webkitAudioContext;
+            audioCtx = new AudioContext();
+            
+            // 主音量控制
+            masterGain = audioCtx.createGain();
+            masterGain.gain.value = 0.5;
+            masterGain.connect(audioCtx.destination);
+
+            // 振荡器 1：待机深沉低音 (Sub-bass Hum)
+            subBassOsc = audioCtx.createOscillator();
+            subBassOsc.type = 'sine';
+            subBassOsc.frequency.value = 50; // 极低频
+            subBassOsc.connect(masterGain);
+            subBassOsc.start();
+
+            // 振荡器 2：融合能量撕裂音 (Sawtooth)
+            resonanceOsc = audioCtx.createOscillator();
+            resonanceOsc.type = 'sawtooth';
+            resonanceOsc.frequency.value = 120;
+            
+            resonanceGain = audioCtx.createGain();
+            resonanceGain.gain.value = 0; // 默认静音，靠近时变大
+            resonanceOsc.connect(resonanceGain).connect(masterGain);
+            resonanceOsc.start();
+        }
+
+        // ================= 2. Three.js 与好莱坞泛光后期 (Bloom Pass) =================
+        const scene = new THREE.Scene();
+        // 添加暗沉背景雾化，增加空间深度
+        scene.fog = new THREE.FogExp2(0x010105, 0.0005);
+        
+        const camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 1, 3000);
+        camera.position.z = 1000;
+        
+        const renderer = new THREE.WebGLRenderer({ antialias: false, alpha: true, powerPreference: "high-performance" });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.setPixelRatio(window.devicePixelRatio);
+        container.appendChild(renderer.domElement);
+
+        // 设置 EffectComposer 后期处理
+        const renderScene = new THREE.RenderPass(scene, camera);
+        // UnrealBloomPass 参数：分辨率, 泛光强度, 泛光半径, 亮度阈值
+        const bloomPass = new THREE.UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), 2.5, 0.8, 0.1);
+        
+        const composer = new THREE.EffectComposer(renderer);
+        composer.addPass(renderScene);
+        composer.addPass(bloomPass);
+
+        // ================= 3. 重力火花粒子系统 (Particle System) =================
+        const PARTICLE_COUNT = 2500;
+        const particleGeometry = new THREE.BufferGeometry();
+        const pPos = new Float32Array(PARTICLE_COUNT * 3);
+        const pVel = [];
+        const pLife = new Float32Array(PARTICLE_COUNT); // 生命周期
+
+        for(let i = 0; i < PARTICLE_COUNT; i++) {
+            pPos[i*3] = (Math.random() - 0.5) * 2000;
+            pPos[i*3+1] = (Math.random() - 0.5) * 2000;
+            pPos[i*3+2] = (Math.random() - 0.5) * 500;
+            pVel.push(new THREE.Vector3(0,0,0));
+            pLife[i] = 0; // 初始为死粒子
+        }
+        particleGeometry.setAttribute('position', new THREE.BufferAttribute(pPos, 3));
+        particleGeometry.setAttribute('aLife', new THREE.BufferAttribute(pLife, 1));
+
+        // 自定义着色器材质，实现粒子随生命周期淡出闪烁
+        const particleMaterial = new THREE.PointsMaterial({
+            color: 0x00e5ff, size: 4, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false
+        });
+        const particles = new THREE.Points(particleGeometry, particleMaterial);
+        scene.add(particles);
+
+        // 粒子发射器逻辑
+        let pIndex = 0;
+        function emitSpark(x, y, z, isFusion) {
+            if (pIndex >= PARTICLE_COUNT) pIndex = 0;
+            const positions = particleGeometry.attributes.position.array;
+            
+            // 随机在法阵周围生成
+            const angle = Math.random() * Math.PI * 2;
+            const radius = Math.random() * (isFusion ? 300 : 150);
+            
+            positions[pIndex*3] = x + Math.cos(angle) * radius;
+            positions[pIndex*3+1] = y + Math.sin(angle) * radius;
+            positions[pIndex*3+2] = z + (Math.random() - 0.5) * 50;
+
+            // 赋予向外的初速度和微弱向上飘的力
+            let speed = isFusion ? (Math.random() * 8 + 4) : (Math.random() * 3 + 1);
+            pVel[pIndex].set(Math.cos(angle)*speed, Math.sin(angle)*speed, (Math.random()-0.5)*speed);
+            
+            pLife[pIndex] = 1.0; // 赋予生命
+            pIndex++;
+        }
+
+        // ================= 三维铭文贴图生成器 =================
+        function createTextTexture(textStr) {
+            const canvas = document.createElement('canvas');
+            canvas.width = 1024; canvas.height = 1024;
+            const ctx = canvas.getContext('2d');
+            ctx.translate(512, 512);
+            ctx.font = `bold 34px 'Segoe UI', monospace`;
+            ctx.fillStyle = '#ffffff'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+            
+            let fullText = textStr.repeat(8);
+            const angleStep = (Math.PI * 2) / fullText.length;
+            for (let i = 0; i < fullText.length; i++) {
+                ctx.save(); ctx.rotate(i * angleStep); ctx.fillText(fullText[i], 0, -450); ctx.restore();
+            }
+            const texture = new THREE.CanvasTexture(canvas);
+            texture.anisotropy = renderer.capabilities.getMaxAnisotropy();
+            return texture;
+        }
+
+        let innerTexMap, outerTexMap;
+        function updateTextures() {
+            let textToUse = customRuneText.trim() !== '' ? customRuneText : "★";
+            if (innerTexMap) innerTexMap.dispose(); if (outerTexMap) outerTexMap.dispose();
+            innerTexMap = createTextTexture(textToUse);
+            outerTexMap = createTextTexture(textToUse + "  ");
+            
+            if (typeof c1 !== 'undefined') {
+                [c1, c2].forEach(c => {
+                    c.mats.innerRune.map = innerTexMap; c.mats.innerRune.needsUpdate = true;
+                    c.mats.outerRune.map = outerTexMap; c.mats.outerRune.needsUpdate = true;
+                });
+            }
+        }
+
+        // ================= 构建三维法阵工厂 =================
+        function buildMagicCircle() {
+            const group = new THREE.Group();
+            // 在 WebGL+Bloom 中，材质颜色越白，发光越亮。靠 HSL 动态上色。
+            const mats = {
+                glow: new THREE.MeshBasicMaterial({ color: 0xffffff, wireframe: true, transparent: true, opacity: 0.8, blending: THREE.AdditiveBlending, depthWrite: false }),
+                solid: new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.6, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide }),
+                innerRune: new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 1.0, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide }),
+                outerRune: new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 1.0, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide }),
+                shield: new THREE.MeshBasicMaterial({ color: 0xffffff, wireframe: true, transparent: true, opacity: 0.1, blending: THREE.AdditiveBlending, depthWrite: false })
+            };
+
+            const coreSphere = new THREE.Mesh(new THREE.IcosahedronGeometry(25, 1), mats.glow);
+            group.add(coreSphere);
+            const torus1 = new THREE.Mesh(new THREE.TorusGeometry(40, 1, 8, 32), mats.glow); torus1.rotation.x = Math.PI/2; group.add(torus1);
+            const innerRing = new THREE.Mesh(new THREE.PlaneGeometry(240, 240), mats.innerRune); group.add(innerRing);
+
+            const l3Group = new THREE.Group();
+            const sqGeo = new THREE.RingGeometry(80, 83, 4);
+            const sq1 = new THREE.Mesh(sqGeo, mats.solid); const sq2 = new THREE.Mesh(sqGeo, mats.solid); sq2.rotation.z = Math.PI/4;
+            l3Group.add(sq1); l3Group.add(sq2);
+            for(let i=0; i<4; i++) {
+                const node = new THREE.Mesh(new THREE.TorusGeometry(12, 1.5, 8, 16), mats.glow);
+                node.position.set(Math.cos(i*Math.PI/2)*82, Math.sin(i*Math.PI/2)*82, 0); l3Group.add(node);
+            }
+            group.add(l3Group);
+
+            const outerRing = new THREE.Mesh(new THREE.PlaneGeometry(380, 380), mats.outerRune); group.add(outerRing);
+            const outerBorder = new THREE.Mesh(new THREE.TorusGeometry(200, 1.5, 8, 64), mats.glow); group.add(outerBorder);
+            const superShield = new THREE.Mesh(new THREE.SphereGeometry(350, 16, 16), mats.shield); superShield.visible = false; group.add(superShield);
+
+            return { group, mats, coreSphere, torus1, innerRing, outerRing, l3Group, superShield };
+        }
+
+        const c1 = buildMagicCircle(); const c2 = buildMagicCircle();
+        scene.add(c1.group); scene.add(c2.group);
+        updateTextures(); 
+
+        // ================= 姿态、深度解算与滤波平滑 =================
+        let targetProps = [
+            { x: 0, y: 0, z: 0, quaternion: new THREE.Quaternion(), scale: 1, visible: false },
+            { x: 0, y: 0, z: 0, quaternion: new THREE.Quaternion(), scale: 1, visible: false }
+        ];
+
+        function onResults(results) {
+            loadingText.style.display = 'none';
+            targetProps[0].visible = false; targetProps[1].visible = false;
+
+            if (results.multiHandLandmarks) {
+                let count = Math.min(results.multiHandLandmarks.length, 2);
+                for (let i = 0; i < count; i++) {
+                    const marks = results.multiHandLandmarks[i];
+                    
+                    const getDist = (p1, p2) => Math.sqrt(Math.pow(p1.x - p2.x, 2) + Math.pow(p1.y - p2.y, 2));
+                    let openFingers = 0;
+                    if (getDist(marks[0], marks[8]) > getDist(marks[0], marks[5])) openFingers++;  
+                    if (getDist(marks[0], marks[12]) > getDist(marks[0], marks[9])) openFingers++; 
+                    if (getDist(marks[0], marks[16]) > getDist(marks[0], marks[13])) openFingers++; 
+                    if (openFingers < 2) continue; 
+
+                    const palm = marks[9];
+                    let vFov = camera.fov * Math.PI / 180;
+                    let visibleHeight = 2 * Math.tan(vFov / 2) * camera.position.z;
+                    let visibleWidth = visibleHeight * camera.aspect;
+                    
+                    targetProps[i].x = ((1 - palm.x) - 0.5) * visibleWidth; 
+                    targetProps[i].y = -(palm.y - 0.5) * visibleHeight;
+                    targetProps[i].scale = Math.min(Math.max(getDist(marks[0], marks[9]) * 8, 0.4), 2.0);
+
+                    let p0 = new THREE.Vector3(marks[0].x, marks[0].y, marks[0].z * 3);
+                    let p9 = new THREE.Vector3(marks[9].x, marks[9].y, marks[9].z * 3);
+                    let p5 = new THREE.Vector3(marks[5].x, marks[5].y, marks[5].z * 3);
+                    let p17 = new THREE.Vector3(marks[17].x, marks[17].y, marks[17].z * 3);
+
+                    let vecUp = new THREE.Vector3().subVectors(p0, p9).normalize(); 
+                    let vecRight = new THREE.Vector3().subVectors(p17, p5).normalize();
+                    let vecNormal = new THREE.Vector3().crossVectors(vecRight, vecUp).normalize();
+                    vecRight.crossVectors(vecUp, vecNormal).normalize();
+
+                    let rotMatrix = new THREE.Matrix4().makeBasis(vecRight, vecUp, vecNormal);
+                    targetProps[i].quaternion.setFromRotationMatrix(rotMatrix);
+                    targetProps[i].visible = true;
+                }
+            }
+        }
+
+        document.getElementById('start-btn').addEventListener('click', () => {
+            initAudioEngine(); // 核心：用户手势激活音频引擎
+            
+            uiPanel.style.transform = 'translate(-50%, -60%) scale(0.9)';
+            uiPanel.style.opacity = '0';
+            setTimeout(() => { uiPanel.style.display = 'none'; }, 500);
+            loadingText.style.display = 'block';
+            isEngineActive = true;
+
+            const hands = new Hands({locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`});
+            hands.setOptions({ maxNumHands: 2, modelComplexity: 1, minDetectionConfidence: 0.6, minTrackingConfidence: 0.6 });
+            hands.onResults(onResults);
+
+            const cameraPipe = new Camera(videoElement, {
+                onFrame: async () => { await hands.send({image: videoElement}); },
+                width: 1280, height: 720
+            });
+            cameraPipe.start();
+        });
+
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            composer.setSize(window.innerWidth, window.innerHeight);
+        });
+
+        // ================= 渲染主循环 (色彩、粒子、音频动态解算) =================
+        let globalTime = 0;
+        const colorCache = new THREE.Color();
+
+        function applyColors(cObj, hue) {
+            colorCache.setHSL(hue / 360, 1.0, 0.6);
+            cObj.mats.glow.color.copy(colorCache); cObj.mats.solid.color.copy(colorCache);
+            colorCache.setHSL(hue / 360, 1.0, 0.4); // 护盾稍微暗一点
+            cObj.mats.shield.color.copy(colorCache);
+            colorCache.setHSL((hue - 20) / 360, 1.0, 0.7); cObj.mats.innerRune.color.copy(colorCache);
+            colorCache.setHSL((hue + 30) / 360, 1.0, 0.7); cObj.mats.outerRune.color.copy(colorCache);
+        }
+
+        function animate() {
+            requestAnimationFrame(animate);
+            if (!isEngineActive) return;
+
+            globalTime += 0.015;
+            let currentGlobalHue = (globalTime * 60) % 360; 
+
+            // 1. 粒子物理演算
+            const positions = particleGeometry.attributes.position.array;
+            for(let i=0; i<PARTICLE_COUNT; i++) {
+                if(pLife[i] > 0) {
+                    positions[i*3] += pVel[i].x;
+                    positions[i*3+1] += pVel[i].y;
+                    positions[i*3+2] += pVel[i].z;
+                    // 引力模拟：火花产生坠落感
+                    pVel[i].y -= 0.15; 
+                    // 空气阻力
+                    pVel[i].multiplyScalar(0.98); 
+                    pLife[i] -= 0.015;
+                    if(pLife[i] < 0) {
+                        positions[i*3] = 9999; // 移出视野
+                    }
+                }
+            }
+            particleGeometry.attributes.position.needsUpdate = true;
+            particleGeometry.attributes.aLife.needsUpdate = true;
+
+            let isFusion = false;
+            let midX = 0, midY = 0, midScale = 1;
+            let fusionQuat = new THREE.Quaternion();
+            let distance = 9999;
+
+            if (targetProps[0].visible && targetProps[1].visible) {
+                distance = Math.sqrt(Math.pow(targetProps[0].x - targetProps[1].x, 2) + Math.pow(targetProps[0].y - targetProps[1].y, 2));
+                if (distance < 350) { 
+                    isFusion = true;
+                    midX = (targetProps[0].x + targetProps[1].x) / 2;
+                    midY = (targetProps[0].y + targetProps[1].y) / 2;
+                    midScale = Math.max(targetProps[0].scale, targetProps[1].scale) * 1.5; 
+                    fusionQuat.slerpQuaternions(targetProps[0].quaternion, targetProps[1].quaternion, 0.5);
+                }
+            }
+
+            // 2. 音频引擎参数挂载
+            if (resonanceGain && resonanceOsc) {
+                if (targetProps[0].visible && targetProps[1].visible) {
+                    // 距离越近，撕裂音量越大，音调越高
+                    let tension = Math.max(0, 1 - (distance / 600));
+                    resonanceGain.gain.setTargetAtTime(tension * 0.4, audioCtx.currentTime, 0.1);
+                    resonanceOsc.frequency.setTargetAtTime(100 + tension * 150, audioCtx.currentTime, 0.1);
+                } else {
+                    resonanceGain.gain.setTargetAtTime(0, audioCtx.currentTime, 0.3); // 平滑消音
+                }
+            }
+
+            if (isFusion) {
+                c1.group.visible = true; c2.group.visible = false; 
+                c1.group.position.x += (midX - c1.group.position.x) * 0.15;
+                c1.group.position.y += (midY - c1.group.position.y) * 0.15;
+                c1.group.scale.setScalar(c1.group.scale.x + (midScale - c1.group.scale.x) * 0.15);
+                c1.group.quaternion.slerp(fusionQuat, 0.15);
+
+                c1.superShield.visible = true;
+                c1.mats.shield.opacity = 0.05 + Math.sin(globalTime * 20) * 0.05;
+                let pulseScale = 1.0 + Math.sin(globalTime * 10) * 0.03;
+                c1.superShield.scale.set(pulseScale, pulseScale, pulseScale);
+
+                let fusionHue = (290 + Math.sin(globalTime)*30) % 360;
+                applyColors(c1, fusionHue);
+                particleMaterial.color.setHSL(fusionHue/360, 1.0, 0.6);
+
+                let superSpeed = globalTime * 3.0; 
+                c1.coreSphere.rotation.x = superSpeed; c1.coreSphere.rotation.y = superSpeed * 1.2;
+                c1.torus1.rotation.y = superSpeed * 1.5; c1.l3Group.rotation.z = superSpeed * 0.6;
+                c1.innerRing.rotation.z = -superSpeed * 0.4; c1.outerRing.rotation.z = superSpeed * 0.3;
+
+                // 融合时持续喷射大量粒子
+                for(let k=0; k<15; k++) emitSpark(c1.group.position.x, c1.group.position.y, c1.group.position.z, true);
+
+            } else {
+                const circles = [c1, c2];
+                for (let i = 0; i < 2; i++) {
+                    const c = circles[i]; const target = targetProps[i];
+                    if (target.visible) {
+                        c.group.visible = true;
+                        c.group.position.x += (target.x - c.group.position.x) * 0.15;
+                        c.group.position.y += (target.y - c.group.position.y) * 0.15;
+                        c.group.scale.setScalar(c.group.scale.x + (target.scale - c.group.scale.x) * 0.15);
+                        c.group.quaternion.slerp(target.quaternion, 0.15);
+                        c.superShield.visible = false;
+
+                        let baseHue = (currentGlobalHue + i * 180) % 360; 
+                        applyColors(c, baseHue);
+                        particleMaterial.color.setHSL(currentGlobalHue/360, 1.0, 0.6);
+
+                        let normalSpeed = globalTime * 1.5;
+                        c.coreSphere.rotation.x = normalSpeed; c.coreSphere.rotation.y = normalSpeed * 1.2;
+                        c.torus1.rotation.y = normalSpeed * 1.5; c.l3Group.rotation.z = normalSpeed * 0.5;
+                        c.innerRing.rotation.z = -normalSpeed * 0.3; c.outerRing.rotation.z = normalSpeed * 0.2;
+
+                        // 独立转动时喷射少量粒子
+                        for(let k=0; k<3; k++) emitSpark(c.group.position.x, c.group.position.y, c.group.position.z, false);
+                    } else {
+                        c.group.visible = false;
+                    }
+                }
+            }
+            
+            // 使用 EffectComposer 替代 renderer.render，激活 Bloom 泛光
+            composer.render();
+        }
+        animate();
+    </script>
+</body>
+</html>

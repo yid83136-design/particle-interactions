@@ -1,0 +1,417 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <title>隔空施法 - 三维终极融合版 (修复死锁)</title>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <style>
+        body, html { margin: 0; padding: 0; width: 100%; height: 100%; background-color: #010103; overflow: hidden; font-family: 'Segoe UI', sans-serif; }
+        .input_video { display: none; }
+        #webgl-container { position: absolute; top: 0; left: 0; width: 100%; height: 100%; z-index: 1; }
+        
+        #ui-panel {
+            position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+            background: rgba(10, 8, 20, 0.85); border: 1px solid rgba(0, 229, 255, 0.4);
+            padding: 30px 40px; border-radius: 16px; color: #fff; width: 340px;
+            box-shadow: 0 0 40px rgba(0, 229, 255, 0.15); backdrop-filter: blur(12px);
+            z-index: 100; text-align: left; transition: all 0.5s;
+        }
+        #ui-panel h2 { margin: 0 0 25px 0; color: #00e5ff; font-weight: 300; letter-spacing: 2px; text-align: center; }
+        .form-group { margin-bottom: 18px; }
+        .form-group label { display: flex; justify-content: space-between; font-size: 13px; color: #aaa; margin-bottom: 8px; }
+        .val-display { color: #00e5ff; font-weight: bold; }
+        
+        input[type="range"] { width: 100%; accent-color: #00e5ff; cursor: pointer; }
+        select, input[type="text"] { 
+            width: 100%; padding: 8px; background: rgba(0,0,0,0.6); color: #00e5ff; 
+            border: 1px solid rgba(0, 229, 255, 0.4); border-radius: 6px; outline: none; box-sizing: border-box; 
+        }
+        select option { background: #0a0814; }
+        #custom-rune-group { display: none; }
+
+        #start-btn {
+            width: 100%; padding: 14px; margin-top: 15px; background: #00e5ff; color: #000;
+            border: none; border-radius: 8px; font-size: 15px; font-weight: bold; cursor: pointer;
+            box-shadow: 0 0 15px rgba(0, 229, 255, 0.3); transition: 0.3s;
+        }
+        #start-btn:hover { background: #fff; box-shadow: 0 0 25px rgba(255, 255, 255, 0.8); }
+        #loading-text { 
+            position: absolute; top: 40px; left: 50%; transform: translateX(-50%); 
+            color: #00e5ff; font-family: monospace; font-size: 15px; text-shadow: 0 0 10px #00e5ff; 
+            pointer-events: none; z-index: 50; display: none;
+        }
+    </style>
+</head>
+<body>
+
+    <div id="ui-panel">
+        <h2>三维融合控制台</h2>
+        <div class="form-group">
+            <label><span>秘术铭文模式</span></label>
+            <select id="select-rune-mode">
+                <option value="default">远古卢恩符文 (默认)</option>
+                <option value="custom">三维自定义铭文轨</option>
+            </select>
+        </div>
+        <div class="form-group" id="custom-rune-group">
+            <input type="text" id="input-runes" value="天动万象">
+        </div>
+        <div class="form-group">
+            <label><span>时空轴转速</span><span class="val-display" id="val-speed">1.5x</span></label>
+            <input type="range" id="slider-speed" min="0.5" max="3.0" step="0.1" value="1.5">
+        </div>
+        <div class="form-group">
+            <label><span>法阵繁复度 (层数)</span><span class="val-display" id="val-layers">4 级</span></label>
+            <input type="range" id="slider-layers" min="1" max="5" step="1" value="4">
+        </div>
+        <div class="form-group">
+            <label><span>能量色谱共鸣</span></label>
+            <select id="select-color">
+                <option value="mixed">幻彩流动 (RGB流光)</option>
+                <option value="galaxy">深空银河 (青紫冰冷)</option>
+                <option value="gold">耀斑太阳 (秘术金黄)</option>
+                <option value="crimson">混沌猩红 (深渊火红)</option>
+            </select>
+        </div>
+        <button id="start-btn">展开三维结界</button>
+    </div>
+
+    <div id="loading-text">正在启动 WebGL 引擎，请在摄像头前张开双手...</div>
+    <video class="input_video"></video>
+    <div id="webgl-container"></div>
+
+    <script>
+        const videoElement = document.getElementsByClassName('input_video')[0];
+        const container = document.getElementById('webgl-container');
+        const uiPanel = document.getElementById('ui-panel');
+        const loadingText = document.getElementById('loading-text');
+        
+        let userSpeed = 1.5;
+        let userLayers = 4;
+        let userTheme = 'mixed';
+        let isEngineActive = false;
+        
+        let currentMode = 'default';
+        let customRuneText = document.getElementById('input-runes').value;
+        const defaultRunes = "ᚠᚢᚦᚨᚱᚲᚷᚹᚺᚾᛁᛃᛇᛈᛉᛊᛏᛒᛖᛗᛚᛜᛟᛞΔΘΛΞΣΦΨΩ ";
+
+        // ================= UI 事件监听 =================
+        document.getElementById('select-rune-mode').addEventListener('change', (e) => {
+            currentMode = e.target.value;
+            document.getElementById('custom-rune-group').style.display = (currentMode === 'custom') ? 'block' : 'none';
+            updateTextures();
+        });
+        document.getElementById('input-runes').addEventListener('input', (e) => {
+            customRuneText = e.target.value; updateTextures();
+        });
+        document.getElementById('slider-speed').addEventListener('input', (e) => {
+            userSpeed = parseFloat(e.target.value); document.getElementById('val-speed').innerText = userSpeed.toFixed(1) + 'x';
+        });
+        document.getElementById('slider-layers').addEventListener('input', (e) => {
+            userLayers = parseInt(e.target.value); document.getElementById('val-layers').innerText = userLayers + ' 级';
+        });
+        document.getElementById('select-color').addEventListener('change', (e) => { userTheme = e.target.value; });
+
+        // ================= Three.js 核心管线 =================
+        const scene = new THREE.Scene();
+        const camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 1, 3000);
+        camera.position.z = 1000;
+        const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.setPixelRatio(window.devicePixelRatio);
+        container.appendChild(renderer.domElement);
+
+        // ================= 三维铭文贴图生成器 =================
+        function createTextTexture(textStr) {
+            const canvas = document.createElement('canvas');
+            const size = 1024; 
+            canvas.width = size; canvas.height = size;
+            const ctx = canvas.getContext('2d');
+            ctx.translate(size/2, size/2);
+            ctx.font = `bold 32px 'Segoe UI', monospace`;
+            ctx.fillStyle = '#ffffff'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+            
+            let fullText = textStr.repeat(6);
+            const angleStep = (Math.PI * 2) / fullText.length;
+            for (let i = 0; i < fullText.length; i++) {
+                ctx.save(); ctx.rotate(i * angleStep); ctx.fillText(fullText[i], 0, -size * 0.45); ctx.restore();
+            }
+            const texture = new THREE.CanvasTexture(canvas);
+            texture.anisotropy = renderer.capabilities.getMaxAnisotropy();
+            return texture;
+        }
+
+        let innerTexMap, outerTexMap;
+        function updateTextures() {
+            let textToUse = (currentMode === 'custom' && customRuneText.trim() !== '') ? customRuneText : defaultRunes;
+            if (innerTexMap) innerTexMap.dispose(); 
+            if (outerTexMap) outerTexMap.dispose();
+            innerTexMap = createTextTexture(textToUse);
+            outerTexMap = createTextTexture(textToUse + " ★ ");
+            
+            // 修复致命错误：确保 c1 和 c2 存在且属性名正确
+            if (typeof c1 !== 'undefined' && typeof c2 !== 'undefined') {
+                [c1, c2].forEach(c => {
+                    if(c && c.mats) {
+                        c.mats.innerRune.map = innerTexMap; c.mats.innerRune.needsUpdate = true;
+                        c.mats.outerRune.map = outerTexMap; c.mats.outerRune.needsUpdate = true;
+                    }
+                });
+            }
+        }
+
+        // ================= 构建三维法阵工厂 =================
+        function buildMagicCircle() {
+            const group = new THREE.Group();
+            
+            const mats = {
+                glow: new THREE.MeshBasicMaterial({ color: 0x00e5ff, wireframe: true, transparent: true, opacity: 0.8, blending: THREE.AdditiveBlending, depthWrite: false }),
+                solid: new THREE.MeshBasicMaterial({ color: 0x00e5ff, transparent: true, opacity: 0.6, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide }),
+                innerRune: new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.9, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide }),
+                outerRune: new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.9, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide }),
+                shield: new THREE.MeshBasicMaterial({ color: 0x00e5ff, wireframe: true, transparent: true, opacity: 0.05, blending: THREE.AdditiveBlending, depthWrite: false })
+            };
+
+            const layers = {}; 
+
+            layers.l1 = new THREE.Group();
+            const coreSphere = new THREE.Mesh(new THREE.IcosahedronGeometry(25, 1), mats.glow);
+            layers.l1.add(coreSphere);
+            group.add(layers.l1);
+
+            layers.l2 = new THREE.Group();
+            const torus1 = new THREE.Mesh(new THREE.TorusGeometry(40, 1, 8, 32), mats.glow);
+            torus1.rotation.x = Math.PI / 2; layers.l2.add(torus1);
+            const innerRing = new THREE.Mesh(new THREE.PlaneGeometry(240, 240), mats.innerRune);
+            layers.l2.add(innerRing);
+            group.add(layers.l2);
+
+            layers.l3 = new THREE.Group();
+            const squareGeo = new THREE.RingGeometry(80, 83, 4);
+            const sq1 = new THREE.Mesh(squareGeo, mats.solid);
+            const sq2 = new THREE.Mesh(squareGeo, mats.solid); sq2.rotation.z = Math.PI / 4;
+            layers.l3.add(sq1); layers.l3.add(sq2);
+            for(let i=0; i<4; i++) {
+                const node = new THREE.Mesh(new THREE.TorusGeometry(12, 1.5, 8, 16), mats.glow);
+                node.position.set(Math.cos(i*Math.PI/2)*82, Math.sin(i*Math.PI/2)*82, 0);
+                layers.l3.add(node);
+            }
+            group.add(layers.l3);
+
+            layers.l4 = new THREE.Group();
+            const outerRing = new THREE.Mesh(new THREE.PlaneGeometry(380, 380), mats.outerRune);
+            layers.l4.add(outerRing);
+            group.add(layers.l4);
+
+            layers.l5 = new THREE.Group();
+            const outerBorder = new THREE.Mesh(new THREE.TorusGeometry(200, 1.5, 8, 64), mats.glow);
+            layers.l5.add(outerBorder);
+            group.add(layers.l5);
+
+            const superShield = new THREE.Mesh(new THREE.SphereGeometry(350, 24, 24), mats.shield);
+            superShield.visible = false; 
+            group.add(superShield);
+
+            return { group, layers, mats, coreSphere, torus1, innerRing, outerRing, l3Group: layers.l3, superShield };
+        }
+
+        const c1 = buildMagicCircle();
+        const c2 = buildMagicCircle();
+        scene.add(c1.group); scene.add(c2.group);
+        updateTextures(); // 初始化贴图
+
+        // ================= 姿态、深度与坐标解算 =================
+        let targetProps = [
+            { x: 0, y: 0, z: 0, quaternion: new THREE.Quaternion(), scale: 1, visible: false },
+            { x: 0, y: 0, z: 0, quaternion: new THREE.Quaternion(), scale: 1, visible: false }
+        ];
+
+        function onResults(results) {
+            loadingText.style.display = 'none';
+            targetProps[0].visible = false; targetProps[1].visible = false;
+
+            if (results.multiHandLandmarks) {
+                let count = Math.min(results.multiHandLandmarks.length, 2);
+                for (let i = 0; i < count; i++) {
+                    const marks = results.multiHandLandmarks[i];
+                    
+                    // 核心：张开手掌判定
+                    const getDist = (p1, p2) => Math.sqrt(Math.pow(p1.x - p2.x, 2) + Math.pow(p1.y - p2.y, 2));
+                    let openFingers = 0;
+                    if (getDist(marks[0], marks[8]) > getDist(marks[0], marks[5])) openFingers++;  
+                    if (getDist(marks[0], marks[12]) > getDist(marks[0], marks[9])) openFingers++; 
+                    if (getDist(marks[0], marks[16]) > getDist(marks[0], marks[13])) openFingers++; 
+                    if (openFingers < 2) continue; 
+
+                    const palm = marks[9];
+                    
+                    let vFov = camera.fov * Math.PI / 180;
+                    let visibleHeight = 2 * Math.tan(vFov / 2) * camera.position.z;
+                    let visibleWidth = visibleHeight * camera.aspect;
+                    
+                    targetProps[i].x = ((1 - palm.x) - 0.5) * visibleWidth; 
+                    targetProps[i].y = -(palm.y - 0.5) * visibleHeight;
+                    
+                    let palmSize = getDist(marks[0], marks[9]);
+                    targetProps[i].scale = Math.min(Math.max(palmSize * 8, 0.4), 2.0);
+
+                    // 三维偏航俯仰解算
+                    let p0 = new THREE.Vector3(marks[0].x, marks[0].y, marks[0].z * 3);
+                    let p9 = new THREE.Vector3(marks[9].x, marks[9].y, marks[9].z * 3);
+                    let p5 = new THREE.Vector3(marks[5].x, marks[5].y, marks[5].z * 3);
+                    let p17 = new THREE.Vector3(marks[17].x, marks[17].y, marks[17].z * 3);
+
+                    let vecUp = new THREE.Vector3().subVectors(p0, p9).normalize(); 
+                    let vecRight = new THREE.Vector3().subVectors(p17, p5).normalize();
+                    let vecNormal = new THREE.Vector3().crossVectors(vecRight, vecUp).normalize();
+                    vecRight.crossVectors(vecUp, vecNormal).normalize();
+
+                    let rotMatrix = new THREE.Matrix4().makeBasis(vecRight, vecUp, vecNormal);
+                    targetProps[i].quaternion.setFromRotationMatrix(rotMatrix);
+                    targetProps[i].visible = true;
+                }
+            }
+        }
+
+        // ================= 启动程序 =================
+        document.getElementById('start-btn').addEventListener('click', () => {
+            uiPanel.style.transform = 'translate(-50%, -60%) scale(0.9)';
+            uiPanel.style.opacity = '0';
+            setTimeout(() => { uiPanel.style.display = 'none'; }, 500);
+            loadingText.style.display = 'block';
+            isEngineActive = true;
+
+            const hands = new Hands({locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`});
+            hands.setOptions({ maxNumHands: 2, modelComplexity: 1, minDetectionConfidence: 0.6, minTrackingConfidence: 0.6 });
+            hands.onResults(onResults);
+
+            const cameraPipe = new Camera(videoElement, {
+                onFrame: async () => { await hands.send({image: videoElement}); },
+                width: 1280, height: 720
+            });
+            cameraPipe.start();
+        });
+
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+
+        // ================= 色彩与物理渲染循环 =================
+        let globalTime = 0;
+        const colorCache = new THREE.Color();
+
+        function applyColors(cObj, hue) {
+            colorCache.setHSL(hue / 360, 1.0, 0.6);
+            cObj.mats.glow.color.copy(colorCache);
+            cObj.mats.solid.color.copy(colorCache);
+            cObj.mats.shield.color.copy(colorCache);
+            
+            colorCache.setHSL((hue - 20) / 360, 1.0, 0.7);
+            cObj.mats.innerRune.color.copy(colorCache);
+            colorCache.setHSL((hue + 30) / 360, 1.0, 0.7);
+            cObj.mats.outerRune.color.copy(colorCache);
+        }
+
+        function animate() {
+            requestAnimationFrame(animate);
+            if (!isEngineActive) return;
+
+            globalTime += 0.015;
+            let currentGlobalHue = (globalTime * 50) % 360; 
+
+            let isFusion = false;
+            let midX = 0, midY = 0, midScale = 1;
+            let fusionQuat = new THREE.Quaternion();
+
+            if (targetProps[0].visible && targetProps[1].visible) {
+                const dx = targetProps[0].x - targetProps[1].x;
+                const dy = targetProps[0].y - targetProps[1].y;
+                const dist = Math.sqrt(dx*dx + dy*dy);
+                
+                if (dist < 300) { 
+                    isFusion = true;
+                    midX = (targetProps[0].x + targetProps[1].x) / 2;
+                    midY = (targetProps[0].y + targetProps[1].y) / 2;
+                    midScale = Math.max(targetProps[0].scale, targetProps[1].scale) * 1.5; 
+                    fusionQuat.slerpQuaternions(targetProps[0].quaternion, targetProps[1].quaternion, 0.5);
+                }
+            }
+
+            if (isFusion) {
+                // ================= 融合态 =================
+                c1.group.visible = true; c2.group.visible = false; 
+
+                c1.group.position.x += (midX - c1.group.position.x) * 0.15;
+                c1.group.position.y += (midY - c1.group.position.y) * 0.15;
+                c1.group.scale.setScalar(c1.group.scale.x + (midScale - c1.group.scale.x) * 0.15);
+                c1.group.quaternion.slerp(fusionQuat, 0.15);
+
+                // 强制展开所有层级
+                c1.layers.l1.visible = true; c1.layers.l2.visible = true; c1.layers.l3.visible = true;
+                c1.layers.l4.visible = true; c1.layers.l5.visible = true;
+                
+                c1.superShield.visible = true;
+                c1.mats.shield.opacity = 0.08 + Math.sin(globalTime * 15) * 0.04;
+                let pulseScale = 1.0 + Math.sin(globalTime * 8) * 0.02;
+                c1.superShield.scale.set(pulseScale, pulseScale, pulseScale);
+
+                applyColors(c1, 290 + Math.sin(globalTime)*20);
+
+                // 融合加速
+                let superSpeedTime = globalTime * userSpeed * 2.5; 
+                c1.coreSphere.rotation.x = superSpeedTime;
+                c1.coreSphere.rotation.y = superSpeedTime * 1.2;
+                c1.torus1.rotation.y = superSpeedTime * 1.5;
+                c1.l3Group.rotation.z = superSpeedTime * 0.6;
+                c1.innerRing.rotation.z = -superSpeedTime * 0.4;
+                c1.outerRing.rotation.z = superSpeedTime * 0.3;
+
+            } else {
+                // ================= 独立态 =================
+                const circles = [c1, c2];
+                for (let i = 0; i < 2; i++) {
+                    const c = circles[i]; const target = targetProps[i];
+
+                    if (target.visible) {
+                        c.group.visible = true;
+                        c.group.position.x += (target.x - c.group.position.x) * 0.15;
+                        c.group.position.y += (target.y - c.group.position.y) * 0.15;
+                        c.group.scale.setScalar(c.group.scale.x + (target.scale - c.group.scale.x) * 0.15);
+                        c.group.quaternion.slerp(target.quaternion, 0.15);
+                        
+                        c.layers.l1.visible = userLayers >= 1;
+                        c.layers.l2.visible = userLayers >= 2;
+                        c.layers.l3.visible = userLayers >= 3;
+                        c.layers.l4.visible = userLayers >= 4;
+                        c.layers.l5.visible = userLayers >= 5;
+                        c.superShield.visible = false;
+
+                        let baseHue = 0;
+                        if (userTheme === 'mixed') baseHue = currentGlobalHue + (i * 180); 
+                        else if (userTheme === 'galaxy') baseHue = 210 + (i * 30);
+                        else if (userTheme === 'gold') baseHue = 35;
+                        else if (userTheme === 'crimson') baseHue = 350;
+                        applyColors(c, baseHue);
+
+                        let normalSpeedTime = globalTime * userSpeed;
+                        c.coreSphere.rotation.x = normalSpeedTime;
+                        c.coreSphere.rotation.y = normalSpeedTime * 1.2;
+                        c.torus1.rotation.y = normalSpeedTime * 1.5;
+                        c.l3Group.rotation.z = normalSpeedTime * 0.5;
+                        c.innerRing.rotation.z = -normalSpeedTime * 0.3;
+                        c.outerRing.rotation.z = normalSpeedTime * 0.2;
+                    } else {
+                        c.group.visible = false;
+                    }
+                }
+            }
+            renderer.render(scene, camera);
+        }
+        animate();
+    </script>
+</body>
+</html>

@@ -1,0 +1,566 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <title>奥术弹幕 - 法阵武装与极致打击感</title>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/postprocessing/EffectComposer.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/postprocessing/RenderPass.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/shaders/CopyShader.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/shaders/LuminosityHighPassShader.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/postprocessing/ShaderPass.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/postprocessing/UnrealBloomPass.js"></script>
+    <style>
+        body, html { margin: 0; padding: 0; width: 100%; height: 100%; background-color: #010103; overflow: hidden; font-family: 'Segoe UI', sans-serif; user-select: none; }
+        .input_video { display: none; }
+        #webgl-container { position: absolute; top: 0; left: 0; width: 100%; height: 100%; z-index: 1; }
+        
+        #hud { position: absolute; top: 0; left: 0; width: 100%; height: 100%; pointer-events: none; z-index: 10; display: none; }
+        .score-board { position: absolute; top: 20px; left: 30px; font-size: 28px; color: #ffcc00; font-weight: bold; text-shadow: 0 0 15px #ffcc00, 0 0 30px #ff6600; font-style: italic; }
+        .hp-board { position: absolute; top: 20px; right: 30px; font-size: 24px; color: #00e5ff; font-weight: bold; text-shadow: 0 0 10px #00e5ff; }
+        #damage-flash { position: absolute; top: 0; left: 0; width: 100%; height: 100%; background: red; opacity: 0; transition: opacity 0.1s; z-index: 5; }
+        #ultimate-flash { position: absolute; top: 0; left: 0; width: 100%; height: 100%; background: #ffffff; opacity: 0; transition: opacity 0.3s; z-index: 6; }
+        
+        #start-panel {
+            position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+            background: rgba(10, 8, 20, 0.85); border: 1px solid #00e5ff; padding: 40px; border-radius: 12px;
+            color: #fff; text-align: center; z-index: 100; box-shadow: 0 0 40px rgba(0, 229, 255, 0.4); backdrop-filter: blur(10px);
+        }
+        #start-panel h1 { margin: 0 0 10px 0; color: #00e5ff; letter-spacing: 2px; }
+        .instructions { font-size: 14px; color: #aaa; margin-bottom: 25px; line-height: 1.8; text-align: left; }
+        .instructions span { color: #00e5ff; font-weight: bold; }
+        #start-btn {
+            width: 100%; padding: 15px; background: #00e5ff; color: #000; border: none; border-radius: 6px;
+            font-size: 16px; font-weight: bold; cursor: pointer; transition: 0.3s;
+        }
+        #start-btn:hover { background: #fff; box-shadow: 0 0 25px #fff; transform: scale(1.05); }
+        #loading-txt { margin-top: 15px; font-size: 14px; color: #00e5ff; display: none; }
+    </style>
+</head>
+<body>
+    <div id="damage-flash"></div>
+    <div id="ultimate-flash"></div>
+    
+    <div id="hud">
+        <div class="score-board">歼灭得分: <span id="score-val">0</span></div>
+        <div class="hp-board">结界稳定度: <span id="hp-val">100</span>%</div>
+    </div>
+
+    <div id="start-panel">
+        <h1>奥术弹幕：法阵降临</h1>
+        <div class="instructions">
+            🚀 <b>极致打击感更新：</b><br>
+            1. 法阵武器化：现在的法阵就是你的枪管。<br>
+            2. <span>握紧拳头</span>：法阵收缩充能，吸收粒子。<br>
+            3. <span>瞬间张开</span>：体验极具后座力的光束炮发射！<br>
+            4. <span>双手合拢</span>：释放核爆级清屏震荡。<br>
+            <i>* 戴上耳机，体验重低音与FM频率合成</i>
+        </div>
+        <button id="start-btn">激活全武装法阵引擎</button>
+        <div id="loading-txt">正在挂载 WebGL 泛光管线，请允许调用摄像头...</div>
+    </div>
+
+    <video class="input_video"></video>
+    <div id="webgl-container"></div>
+
+    <script>
+        const videoElement = document.querySelector('.input_video');
+
+        // ================= 全局状态与打击感参数 =================
+        let score = 0; let hp = 100;
+        let isGameRunning = false;
+        let lastUltimateTime = 0;
+        let cameraShakeTrauma = 0; // 屏幕震动值
+        
+        const uiScore = document.getElementById('score-val');
+        const uiHp = document.getElementById('hp-val');
+        const damageFlash = document.getElementById('damage-flash');
+        const ultFlash = document.getElementById('ultimate-flash');
+
+        function addCameraShake(amount) { cameraShakeTrauma = Math.min(cameraShakeTrauma + amount, 1.0); }
+
+        // ================= 1. Web Audio API 科幻声效合成器 =================
+        let audioCtx, masterGain;
+        let chargeOsc = [null, null], chargeGain = [null, null];
+
+        function initAudio() {
+            const AudioContext = window.AudioContext || window.webkitAudioContext;
+            audioCtx = new AudioContext();
+            masterGain = audioCtx.createGain();
+            masterGain.gain.value = 0.6;
+            masterGain.connect(audioCtx.destination);
+            
+            let bgOsc = audioCtx.createOscillator();
+            bgOsc.type = 'sine'; bgOsc.frequency.value = 45;
+            bgOsc.connect(masterGain); bgOsc.start();
+        }
+
+        function playShootSound() {
+            if (!audioCtx) return;
+            let osc = audioCtx.createOscillator();
+            let gain = audioCtx.createGain();
+            osc.connect(gain); gain.connect(masterGain);
+            osc.type = 'square';
+            osc.frequency.setValueAtTime(600, audioCtx.currentTime);
+            osc.frequency.exponentialRampToValueAtTime(80, audioCtx.currentTime + 0.1);
+            gain.gain.setValueAtTime(0.4, audioCtx.currentTime);
+            gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.1);
+            osc.start(); osc.stop(audioCtx.currentTime + 0.15);
+        }
+
+        function playExplosionSound() {
+            if (!audioCtx) return;
+            let osc = audioCtx.createOscillator();
+            let gain = audioCtx.createGain();
+            osc.connect(gain); gain.connect(masterGain);
+            osc.type = 'sawtooth';
+            osc.frequency.setValueAtTime(150, audioCtx.currentTime);
+            osc.frequency.exponentialRampToValueAtTime(20, audioCtx.currentTime + 0.2);
+            gain.gain.setValueAtTime(0.5, audioCtx.currentTime);
+            gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.2);
+            osc.start(); osc.stop(audioCtx.currentTime + 0.25);
+        }
+
+        function playUltimateSound() {
+            if (!audioCtx) return;
+            let osc = audioCtx.createOscillator();
+            let gain = audioCtx.createGain();
+            osc.connect(gain); gain.connect(masterGain);
+            osc.type = 'sawtooth';
+            osc.frequency.setValueAtTime(200, audioCtx.currentTime);
+            osc.frequency.exponentialRampToValueAtTime(10, audioCtx.currentTime + 1.2);
+            gain.gain.setValueAtTime(1.0, audioCtx.currentTime);
+            gain.gain.linearRampToValueAtTime(0.01, audioCtx.currentTime + 1.2);
+            osc.start(); osc.stop(audioCtx.currentTime + 1.2);
+        }
+
+        function updateChargeSound(handIndex, isCharging) {
+            if (!audioCtx) return;
+            if (isCharging) {
+                if (!chargeOsc[handIndex]) {
+                    chargeOsc[handIndex] = audioCtx.createOscillator();
+                    chargeGain[handIndex] = audioCtx.createGain();
+                    chargeOsc[handIndex].type = 'sine';
+                    chargeOsc[handIndex].connect(chargeGain[handIndex]);
+                    chargeGain[handIndex].connect(masterGain);
+                    chargeGain[handIndex].gain.value = 0;
+                    chargeOsc[handIndex].start();
+                }
+                chargeOsc[handIndex].frequency.setTargetAtTime(800, audioCtx.currentTime, 0.3);
+                chargeGain[handIndex].gain.setTargetAtTime(0.15, audioCtx.currentTime, 0.1);
+            } else if (chargeOsc[handIndex]) {
+                chargeGain[handIndex].gain.setTargetAtTime(0, audioCtx.currentTime, 0.05);
+                setTimeout(() => { if (chargeOsc[handIndex]) { chargeOsc[handIndex].stop(); chargeOsc[handIndex] = null; } }, 100);
+            }
+        }
+
+        // ================= 2. Three.js 场景与 Bloom 泛光 =================
+        const scene = new THREE.Scene();
+        scene.fog = new THREE.FogExp2(0x010103, 0.0006); // 深色虚空雾化
+        const camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 1, 4000);
+        const cameraBaseZ = 600;
+        camera.position.z = cameraBaseZ;
+
+        const renderer = new THREE.WebGLRenderer({ antialias: false, alpha: true, powerPreference: "high-performance" });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.setPixelRatio(window.devicePixelRatio);
+        document.getElementById('webgl-container').appendChild(renderer.domElement);
+
+        const renderScene = new THREE.RenderPass(scene, camera);
+        const bloomPass = new THREE.UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), 2.2, 0.7, 0.1);
+        const composer = new THREE.EffectComposer(renderer);
+        composer.addPass(renderScene); composer.addPass(bloomPass);
+
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight; camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight); composer.setSize(window.innerWidth, window.innerHeight);
+        });
+
+        // 速度感网格隧道
+        const gridHelper = new THREE.GridHelper(6000, 60, 0x00e5ff, 0x002244);
+        gridHelper.position.y = -500;
+        scene.add(gridHelper);
+
+        // ================= 3. 游戏实体 (法阵、靶子、跳字) =================
+        const targets = [];
+        const projectiles = [];
+        const floatingTexts = [];
+
+        // 构建法阵 (复用第4代的极致渲染代码)
+        function createTextTexture(textStr) {
+            const canvas = document.createElement('canvas'); canvas.width = 1024; canvas.height = 1024;
+            const ctx = canvas.getContext('2d'); ctx.translate(512, 512);
+            ctx.font = `bold 34px 'Segoe UI', monospace`; ctx.fillStyle = '#ffffff'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+            let fullText = textStr.repeat(8); const angleStep = (Math.PI * 2) / fullText.length;
+            for (let i = 0; i < fullText.length; i++) { ctx.save(); ctx.rotate(i * angleStep); ctx.fillText(fullText[i], 0, -450); ctx.restore(); }
+            const texture = new THREE.CanvasTexture(canvas); texture.anisotropy = renderer.capabilities.getMaxAnisotropy(); return texture;
+        }
+
+        const runetex1 = createTextTexture("天动万象★急急如律令");
+        const runetex2 = createTextTexture("天动万象★急急如律令  ");
+
+        function buildMagicCircle() {
+            const group = new THREE.Group();
+            const mats = {
+                glow: new THREE.MeshBasicMaterial({ color: 0xffffff, wireframe: true, transparent: true, opacity: 0.8, blending: THREE.AdditiveBlending, depthWrite: false }),
+                solid: new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.6, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide }),
+                innerRune: new THREE.MeshBasicMaterial({ map: runetex1, color: 0xffffff, transparent: true, opacity: 1.0, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide }),
+                outerRune: new THREE.MeshBasicMaterial({ map: runetex2, color: 0xffffff, transparent: true, opacity: 1.0, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide }),
+                shield: new THREE.MeshBasicMaterial({ color: 0xffffff, wireframe: true, transparent: true, opacity: 0.1, blending: THREE.AdditiveBlending, depthWrite: false })
+            };
+
+            const coreSphere = new THREE.Mesh(new THREE.IcosahedronGeometry(25, 1), mats.glow); group.add(coreSphere);
+            const torus1 = new THREE.Mesh(new THREE.TorusGeometry(40, 1, 8, 32), mats.glow); torus1.rotation.x = Math.PI/2; group.add(torus1);
+            const innerRing = new THREE.Mesh(new THREE.PlaneGeometry(240, 240), mats.innerRune); group.add(innerRing);
+
+            const l3Group = new THREE.Group();
+            const sqGeo = new THREE.RingGeometry(80, 83, 4);
+            const sq1 = new THREE.Mesh(sqGeo, mats.solid); const sq2 = new THREE.Mesh(sqGeo, mats.solid); sq2.rotation.z = Math.PI/4;
+            l3Group.add(sq1); l3Group.add(sq2);
+            for(let i=0; i<4; i++) {
+                const node = new THREE.Mesh(new THREE.TorusGeometry(12, 1.5, 8, 16), mats.glow);
+                node.position.set(Math.cos(i*Math.PI/2)*82, Math.sin(i*Math.PI/2)*82, 0); l3Group.add(node);
+            }
+            group.add(l3Group);
+
+            const outerRing = new THREE.Mesh(new THREE.PlaneGeometry(380, 380), mats.outerRune); group.add(outerRing);
+            const outerBorder = new THREE.Mesh(new THREE.TorusGeometry(200, 1.5, 8, 64), mats.glow); group.add(outerBorder);
+            const superShield = new THREE.Mesh(new THREE.SphereGeometry(350, 16, 16), mats.shield); superShield.visible = false; group.add(superShield);
+
+            return { group, mats, coreSphere, torus1, innerRing, outerRing, l3Group, superShield, recoilScale: 1.0 };
+        }
+
+        const activeHands = [
+            { visible: false, x: 0, y: 0, charge: 0, isFist: false, circle: buildMagicCircle() }, 
+            { visible: false, x: 0, y: 0, charge: 0, isFist: false, circle: buildMagicCircle() }
+        ];
+        scene.add(activeHands[0].circle.group); scene.add(activeHands[1].circle.group);
+
+        // 浮动伤害跳字生成器
+        function spawnDamageText(x, y, z, text, isCrit) {
+            const canvas = document.createElement('canvas');
+            canvas.width = 256; canvas.height = 128;
+            const ctx = canvas.getContext('2d');
+            ctx.fillStyle = isCrit ? '#ffffff' : '#ffcc00';
+            ctx.shadowColor = isCrit ? '#ff0000' : '#ff6600';
+            ctx.shadowBlur = 15;
+            ctx.font = `italic bold ${isCrit ? '80px' : '60px'} Arial`;
+            ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+            ctx.fillText(text, 128, 64);
+            const tex = new THREE.CanvasTexture(canvas);
+            const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, blending: THREE.AdditiveBlending, depthTest: false });
+            const sprite = new THREE.Sprite(mat);
+            sprite.position.set(x, y, z);
+            sprite.scale.set(isCrit ? 150 : 100, isCrit ? 75 : 50, 1);
+            
+            // 给跳字一个随机向上的初速度
+            sprite.velocity = new THREE.Vector3((Math.random()-0.5)*5, Math.random()*5 + 5, 0);
+            scene.add(sprite);
+            floatingTexts.push({ mesh: sprite, life: 1.0 });
+        }
+
+        // 敌人生成
+        const targetGeo = new THREE.OctahedronGeometry(50, 0);
+        const targetMat = new THREE.MeshBasicMaterial({ color: 0xff0033, wireframe: true, transparent: true, opacity: 0.9, blending: THREE.AdditiveBlending });
+        function spawnTarget() {
+            if (!isGameRunning) return;
+            const t = new THREE.Mesh(targetGeo, targetMat);
+            t.position.x = (Math.random() - 0.5) * 1800;
+            t.position.y = (Math.random() - 0.5) * 1200;
+            t.position.z = -2500;
+            t.rotSpeed = { x: Math.random() * 0.05, y: Math.random() * 0.05 };
+            t.speed = 10 + Math.random() * 5 + (score * 0.03); 
+            scene.add(t); targets.push(t);
+        }
+        setInterval(spawnTarget, 1000);
+
+        // 粒子系统
+        const PARTICLE_COUNT = 3000;
+        const pGeo = new THREE.BufferGeometry();
+        const pPos = new Float32Array(PARTICLE_COUNT * 3);
+        const pVel = []; const pLife = new Float32Array(PARTICLE_COUNT);
+        for(let i=0; i<PARTICLE_COUNT; i++) { pPos[i*3] = 9999; pPos[i*3+1] = 9999; pPos[i*3+2] = 9999; pVel.push(new THREE.Vector3()); pLife[i] = 0; }
+        pGeo.setAttribute('position', new THREE.BufferAttribute(pPos, 3));
+        pGeo.setAttribute('aLife', new THREE.BufferAttribute(pLife, 1));
+        const pMat = new THREE.PointsMaterial({ color: 0x00e5ff, size: 8, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false });
+        const particleSystem = new THREE.Points(pGeo, pMat);
+        scene.add(particleSystem);
+        let pIndex = 0;
+
+        function emitParticles(x, y, z, colorHex, count, speedBase) {
+            pMat.color.setHex(colorHex);
+            const positions = pGeo.attributes.position.array;
+            for(let i=0; i<count; i++) {
+                if(pIndex >= PARTICLE_COUNT) pIndex = 0;
+                positions[pIndex*3] = x; positions[pIndex*3+1] = y; positions[pIndex*3+2] = z;
+                const ang1 = Math.random() * Math.PI * 2; const ang2 = Math.random() * Math.PI;
+                const s = Math.random() * speedBase + 2;
+                pVel[pIndex].set(Math.sin(ang2)*Math.cos(ang1)*s, Math.sin(ang2)*Math.sin(ang1)*s, Math.cos(ang2)*s);
+                pLife[pIndex] = 1.0; pIndex++;
+            }
+        }
+
+        // 发射弹幕
+        const projGeo = new THREE.SphereGeometry(20, 12, 12);
+        const projMat = new THREE.MeshBasicMaterial({ color: 0x00e5ff, transparent: true, opacity: 0.9, blending: THREE.AdditiveBlending });
+        function fireProjectile(x, y, z, circleRef) {
+            playShootSound();
+            addCameraShake(0.15); // 开火小微震
+            circleRef.recoilScale = 1.6; // 法阵后座力膨胀
+            
+            const proj = new THREE.Mesh(projGeo, projMat);
+            proj.position.set(x, y, z);
+            proj.velocity = new THREE.Vector3(0, 0, -60); // 极快弹道
+            scene.add(proj); projectiles.push(proj);
+        }
+
+        // 终极核爆
+        function triggerUltimate() {
+            const now = Date.now(); if (now - lastUltimateTime < 5000) return; 
+            lastUltimateTime = now;
+            playUltimateSound(); addCameraShake(0.8); // 剧烈震荡
+            ultFlash.style.opacity = '1'; setTimeout(() => { ultFlash.style.opacity = '0'; }, 400);
+
+            for (let i = targets.length - 1; i >= 0; i--) {
+                let t = targets[i];
+                emitParticles(t.position.x, t.position.y, t.position.z, 0x00e5ff, 40, 20);
+                spawnDamageText(t.position.x, t.position.y, t.position.z, "+50", true);
+                scene.remove(t); targets.splice(i, 1);
+                score += 50; 
+            }
+            uiScore.innerText = score;
+        }
+
+        // ================= 4. 视觉识别与交互逻辑 =================
+        let targetProps = [
+            { x: 0, y: 0, z: 0, quaternion: new THREE.Quaternion(), scale: 1 },
+            { x: 0, y: 0, z: 0, quaternion: new THREE.Quaternion(), scale: 1 }
+        ];
+
+        function onResults(results) {
+            if (!isGameRunning) {
+                document.getElementById('start-panel').style.display = 'none';
+                document.getElementById('hud').style.display = 'block';
+                isGameRunning = true;
+            }
+            
+            activeHands[0].visible = false; activeHands[1].visible = false;
+
+            if (results.multiHandLandmarks) {
+                let count = Math.min(results.multiHandLandmarks.length, 2);
+                for (let i = 0; i < count; i++) {
+                    const marks = results.multiHandLandmarks[i];
+                    const getDist = (p1, p2) => Math.sqrt(Math.pow(p1.x - p2.x, 2) + Math.pow(p1.y - p2.y, 2));
+                    let openFingers = 0;
+                    if (getDist(marks[0], marks[8]) > getDist(marks[0], marks[5])) openFingers++;  
+                    if (getDist(marks[0], marks[12]) > getDist(marks[0], marks[9])) openFingers++; 
+                    if (getDist(marks[0], marks[16]) > getDist(marks[0], marks[13])) openFingers++; 
+                    if (getDist(marks[0], marks[20]) > getDist(marks[0], marks[17])) openFingers++; 
+
+                    const isFist = openFingers <= 1; 
+                    const palm = marks[9];
+                    
+                    let vFov = camera.fov * Math.PI / 180;
+                    let visibleHeight = 2 * Math.tan(vFov / 2) * (camera.position.z - 400);
+                    let visibleWidth = visibleHeight * camera.aspect;
+                    
+                    activeHands[i].x = ((1 - palm.x) - 0.5) * visibleWidth; 
+                    activeHands[i].y = -(palm.y - 0.5) * visibleHeight;
+                    activeHands[i].visible = true;
+
+                    // 计算手掌 3D 旋转矩阵
+                    let p0 = new THREE.Vector3(marks[0].x, marks[0].y, marks[0].z * 3);
+                    let p9 = new THREE.Vector3(marks[9].x, marks[9].y, marks[9].z * 3);
+                    let p5 = new THREE.Vector3(marks[5].x, marks[5].y, marks[5].z * 3);
+                    let p17 = new THREE.Vector3(marks[17].x, marks[17].y, marks[17].z * 3);
+                    let vecUp = new THREE.Vector3().subVectors(p0, p9).normalize(); 
+                    let vecRight = new THREE.Vector3().subVectors(p17, p5).normalize();
+                    let vecNormal = new THREE.Vector3().crossVectors(vecRight, vecUp).normalize();
+                    vecRight.crossVectors(vecUp, vecNormal).normalize();
+                    let rotMatrix = new THREE.Matrix4().makeBasis(vecRight, vecUp, vecNormal);
+                    targetProps[i].quaternion.setFromRotationMatrix(rotMatrix);
+                    
+                    let palmScale = Math.min(Math.max(getDist(marks[0], marks[9]) * 8, 0.4), 2.0);
+                    targetProps[i].scale = palmScale;
+
+                    if (isFist) {
+                        activeHands[i].isFist = true;
+                        activeHands[i].charge += 1; 
+                        updateChargeSound(i, true);
+                    } else {
+                        if (activeHands[i].isFist && activeHands[i].charge > 3) {
+                            fireProjectile(activeHands[i].x, activeHands[i].y, 400, activeHands[i].circle);
+                        }
+                        activeHands[i].isFist = false;
+                        activeHands[i].charge = 0; 
+                        updateChargeSound(i, false);
+                    }
+                }
+
+                if (activeHands[0].visible && activeHands[1].visible && !activeHands[0].isFist && !activeHands[1].isFist) {
+                    let dist = Math.sqrt(Math.pow(activeHands[0].x - activeHands[1].x, 2) + Math.pow(activeHands[0].y - activeHands[1].y, 2));
+                    if (dist < 150) triggerUltimate();
+                }
+            }
+        }
+
+        // ================= 5. 启动按钮 =================
+        document.getElementById('start-btn').addEventListener('click', () => {
+            document.getElementById('start-btn').style.display = 'none';
+            document.getElementById('loading-txt').style.display = 'block';
+            initAudio(); 
+
+            const hands = new Hands({locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`});
+            hands.setOptions({ maxNumHands: 2, modelComplexity: 1, minDetectionConfidence: 0.5, minTrackingConfidence: 0.5 });
+            hands.onResults(onResults);
+
+            const cameraPipe = new Camera(videoElement, {
+                onFrame: async () => { await hands.send({image: videoElement}); },
+                width: 1280, height: 720
+            });
+            cameraPipe.start();
+        });
+
+        // ================= 6. 核心渲染与打击感更新 =================
+        let globalTime = 0;
+        const colorCache = new THREE.Color();
+
+        function applyCircleStyle(cObj, hue, isCharging) {
+            colorCache.setHSL(hue / 360, 1.0, isCharging ? 0.8 : 0.6);
+            cObj.mats.glow.color.copy(colorCache); cObj.mats.solid.color.copy(colorCache);
+            colorCache.setHSL((hue - 20) / 360, 1.0, isCharging ? 0.9 : 0.7); cObj.mats.innerRune.color.copy(colorCache);
+            colorCache.setHSL((hue + 30) / 360, 1.0, isCharging ? 0.9 : 0.7); cObj.mats.outerRune.color.copy(colorCache);
+        }
+
+        function animate() {
+            requestAnimationFrame(animate);
+            if (!isGameRunning) { composer.render(); return; }
+
+            globalTime += 0.015;
+
+            // --- 打击感：镜头震动与网格运动 ---
+            if (cameraShakeTrauma > 0) {
+                cameraShakeTrauma = Math.max(cameraShakeTrauma - 0.02, 0);
+                let shakeAmt = cameraShakeTrauma * cameraShakeTrauma * 40; // 平方曲线使得震动更自然
+                camera.position.x = (Math.random() - 0.5) * shakeAmt;
+                camera.position.y = (Math.random() - 0.5) * shakeAmt;
+            } else {
+                camera.position.x = 0; camera.position.y = 0;
+            }
+            
+            gridHelper.position.z += 20; 
+            if(gridHelper.position.z > 100) gridHelper.position.z = 0;
+
+            // --- 武器 (法阵) 状态更新 ---
+            for(let i=0; i<2; i++) {
+                let h = activeHands[i];
+                let c = h.circle;
+                if (h.visible) {
+                    c.group.visible = true;
+                    // 平滑跟随
+                    c.group.position.x += (h.x - c.group.position.x) * 0.2;
+                    c.group.position.y += (h.y - c.group.position.y) * 0.2;
+                    c.group.position.z = 400; // 锁定在身前
+                    c.group.quaternion.slerp(targetProps[i].quaternion, 0.2);
+
+                    // 后座力衰减
+                    c.recoilScale += (1.0 - c.recoilScale) * 0.1;
+                    
+                    let baseHue = (globalTime * 50 + i * 180) % 360;
+                    let targetScale = targetProps[i].scale;
+                    let rotSpeed = 1.0;
+
+                    // 蓄力状态判定 (改变颜色、尺寸、转速)
+                    if (h.isFist) {
+                        targetScale *= 0.6; // 蓄力收缩
+                        baseHue = 0; // 变成高能火红色
+                        rotSpeed = 5.0; // 狂转
+                        emitParticles(h.x, h.y, 400, 0xff5500, 1, 2); // 吸收粒子
+                    }
+                    
+                    c.group.scale.setScalar(targetScale * c.recoilScale);
+                    applyCircleStyle(c, baseHue, h.isFist);
+
+                    let t = globalTime * rotSpeed;
+                    c.coreSphere.rotation.x = t; c.coreSphere.rotation.y = t * 1.2;
+                    c.torus1.rotation.y = t * 1.5; c.l3Group.rotation.z = t * 0.5;
+                    c.innerRing.rotation.z = -t * 0.3; c.outerRing.rotation.z = t * 0.2;
+                } else {
+                    c.group.visible = false;
+                    updateChargeSound(i, false);
+                }
+            }
+
+            // --- 弹道与碰撞 ---
+            for (let i = projectiles.length - 1; i >= 0; i--) {
+                let p = projectiles[i];
+                p.position.add(p.velocity);
+                if (p.position.z < -3000) { scene.remove(p); projectiles.splice(i, 1); }
+            }
+
+            for (let i = targets.length - 1; i >= 0; i--) {
+                let t = targets[i];
+                t.position.z += t.speed;
+                t.rotation.x += t.rotSpeed.x; t.rotation.y += t.rotSpeed.y;
+
+                let hit = false;
+                for (let j = projectiles.length - 1; j >= 0; j--) {
+                    let p = projectiles[j];
+                    if (t.position.distanceTo(p.position) < 70) {
+                        hit = true;
+                        playExplosionSound(); addCameraShake(0.25);
+                        emitParticles(t.position.x, t.position.y, t.position.z, 0xffaa00, 25, 10); 
+                        // 触发伤害跳字
+                        spawnDamageText(t.position.x, t.position.y, t.position.z, "+10", false);
+                        
+                        scene.remove(p); projectiles.splice(j, 1);
+                        break; 
+                    }
+                }
+
+                if (hit) {
+                    scene.remove(t); targets.splice(i, 1);
+                    score += 10; uiScore.innerText = score;
+                } else if (t.position.z > cameraBaseZ) {
+                    scene.remove(t); targets.splice(i, 1);
+                    hp -= 15; uiHp.innerText = Math.max(hp, 0);
+                    damageFlash.style.opacity = '0.5';
+                    addCameraShake(0.5); // 扣血大震荡
+                    setTimeout(() => { damageFlash.style.opacity = '0'; }, 150);
+                    if (hp <= 0) {
+                        alert("结界破碎！最终得分: " + score + "\n按 F5 重新注入能量。");
+                        isGameRunning = false;
+                    }
+                }
+            }
+
+            // --- 伤害跳字物理更新 ---
+            for (let i = floatingTexts.length - 1; i >= 0; i--) {
+                let ft = floatingTexts[i];
+                ft.mesh.position.add(ft.mesh.velocity);
+                ft.mesh.velocity.y -= 0.15; // 重力下坠
+                ft.life -= 0.02;
+                ft.mesh.material.opacity = ft.life;
+                if (ft.life <= 0) { scene.remove(ft.mesh); floatingTexts.splice(i, 1); }
+            }
+
+            // --- 粒子物理 ---
+            const positions = pGeo.attributes.position.array;
+            for(let i=0; i<PARTICLE_COUNT; i++) {
+                if(pLife[i] > 0) {
+                    positions[i*3] += pVel[i].x; positions[i*3+1] += pVel[i].y; positions[i*3+2] += pVel[i].z;
+                    pVel[i].multiplyScalar(0.96); 
+                    pLife[i] -= 0.02;
+                    if(pLife[i] <= 0) positions[i*3] = 9999;
+                }
+            }
+            pGeo.attributes.position.needsUpdate = true;
+
+            composer.render();
+        }
+        animate();
+    </script>
+</body>
+</html>

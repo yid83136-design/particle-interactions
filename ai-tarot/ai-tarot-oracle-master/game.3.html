@@ -1,0 +1,418 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <title>大通灵阵 - 奥术光波重装构架</title>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/postprocessing/EffectComposer.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/postprocessing/RenderPass.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/shaders/CopyShader.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/shaders/LuminosityHighPassShader.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/postprocessing/ShaderPass.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/postprocessing/UnrealBloomPass.js"></script>
+    <style>
+        body, html { margin: 0; padding: 0; width: 100%; height: 100%; background-color: #000; overflow: hidden; font-family: 'Segoe UI', sans-serif; }
+        
+        /* 1. 底层原生摄像头视频流 */
+        #webcam-video { position: absolute; top: 0; left: 0; width: 100%; height: 100%; object-fit: cover; z-index: 0; transform: scaleX(-1); }
+        
+        /* 2. 均匀深沉的暗色蒙版：让背景人像暗下去，凸显骨架与法阵 */
+        #dark-overlay { position: absolute; top: 0; left: 0; width: 100%; height: 100%; background: rgba(10, 6, 2, 0.72); z-index: 1; pointer-events: none; }
+        
+        /* 3. 中层 2D 智能骨架连线画布 */
+        #canvas-2d { position: absolute; top: 0; left: 0; width: 100%; height: 100%; z-index: 2; pointer-events: none; transform: scaleX(-1); }
+        
+        /* 4. 顶层 3D 华丽法阵与高能光束视口 */
+        #canvas-3d { position: absolute; top: 0; left: 0; width: 100%; height: 100%; z-index: 3; pointer-events: none; }
+
+        #status-panel {
+            position: absolute; top: 20px; left: 20px; background: rgba(15, 10, 25, 0.85);
+            border: 1px solid #ffaa00; padding: 15px 20px; border-radius: 8px; color: #fff; z-index: 10;
+            box-shadow: 0 0 15px rgba(255, 170, 0, 0.2); pointer-events: none;
+        }
+        .status-title { font-size: 14px; color: #ffaa00; font-weight: bold; margin-bottom: 8px; }
+        .status-text { font-size: 16px; font-family: monospace; }
+
+        #start-panel {
+            position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+            background: rgba(15, 10, 5, 0.9); border: 1px solid #ffaa00; padding: 40px; border-radius: 12px;
+            color: #fff; text-align: center; z-index: 100; box-shadow: 0 0 40px rgba(255, 170, 0, 0.4); backdrop-filter: blur(10px);
+        }
+        #start-panel h1 { margin: 0 0 15px 0; color: #ffaa00; tracking-wide: 2px; }
+        .instructions { font-size: 15px; color: #ccc; margin-bottom: 25px; line-height: 1.8; text-align: left; }
+        .instructions span { color: #ffcc00; font-weight: bold; }
+        #start-btn {
+            width: 100%; padding: 15px; background: #ffaa00; color: #000; border: none; border-radius: 6px;
+            font-size: 16px; font-weight: bold; cursor: pointer; transition: 0.3s;
+        }
+        #start-btn:hover { background: #fff; box-shadow: 0 0 20px #fff; }
+    </style>
+</head>
+<body>
+
+    <video id="webcam-video" autoplay playsinline muted></video>
+    <div id="dark-overlay"></div>
+    <canvas id="canvas-2d"></canvas>
+    <div id="canvas-3d"></div>
+
+    <div id="status-panel">
+        <div class="status-title">SYS_ARMAMENT_MATRIX</div>
+        <div class="status-text" id="fps-display">FPS: --</div>
+        <div class="status-text" id="gesture-display">Status: <span style="color:#aaa">Waiting...</span></div>
+    </div>
+
+    <div id="start-panel">
+        <h1>圣金通灵阵系统</h1>
+        <div class="instructions">
+            1. 全视角识别：完美攻克<span>手心/手背</span>握拳状态识别死角。<br>
+            2. <span>握紧拳头</span>：法阵暴烈收缩充能，蓄满时自展<span>若隐若现的能量壁垒</span>。<br>
+            3. <span>瞬间张开</span>：平行于手掌法线方向垂直轰出高能持续性光束！
+        </div>
+        <button id="start-btn">激活全武装通灵矩阵</button>
+    </div>
+
+    <script>
+        const videoElement = document.getElementById('webcam-video');
+        const canvas2d = document.getElementById('canvas-2d');
+        const ctx2d = canvas2d.getContext('2d');
+        const canvas3d = document.getElementById('canvas-3d');
+        const gestureDisplay = document.getElementById('gesture-display');
+        const fpsDisplay = document.getElementById('fps-display');
+
+        let isEngineActive = false;
+        let lastFrameTime = performance.now(); let frameCount = 0;
+        let customRuneText = "天动万象★急急如律令";
+
+        function getDist3D(p1, p2) {
+            return Math.sqrt(Math.pow(p1.x - p2.x, 2) + Math.pow(p1.y - p2.y, 2) + Math.pow(p1.z - p2.z, 2));
+        }
+
+        // ================= 1. Three.js 全泛光空间初始化 =================
+        const scene = new THREE.Scene();
+        scene.fog = new THREE.FogExp2(0x010105, 0.0005);
+        const camera3D = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 1, 3000);
+        camera3D.position.z = 1000; 
+
+        const renderer3D = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+        renderer3D.setSize(window.innerWidth, window.innerHeight);
+        renderer3D.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
+        canvas3d.appendChild(renderer3D.domElement);
+
+        const renderPass = new THREE.RenderPass(scene, camera3D);
+        const bloomPass = new THREE.UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), 2.5, 0.8, 0.1);
+        const composer = new THREE.EffectComposer(renderer3D);
+        composer.addPass(renderPass); composer.addPass(bloomPass);
+
+        function resizeCanvases() {
+            canvas2d.width = window.innerWidth; canvas2d.height = window.innerHeight;
+            if (camera3D && renderer3D && composer) {
+                camera3D.aspect = window.innerWidth / window.innerHeight; camera3D.updateProjectionMatrix();
+                renderer3D.setSize(window.innerWidth, window.innerHeight); composer.setSize(window.innerWidth, window.innerHeight);
+            }
+        }
+        window.addEventListener('resize', resizeCanvases); resizeCanvases();
+
+        // ================= 2. Web Audio API 精准声学合成器 =================
+        let audioCtx, masterGain;
+        function initAudio() {
+            audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+            masterGain = audioCtx.createGain();
+            masterGain.gain.value = 0.5;
+            masterGain.connect(audioCtx.destination);
+        }
+
+        function createChargeSound() {
+            if (!audioCtx) return null;
+            let osc = audioCtx.createOscillator(); let gain = audioCtx.createGain();
+            osc.type = 'sawtooth'; osc.connect(gain).connect(masterGain);
+            gain.gain.value = 0; osc.start();
+            return { osc, gain };
+        }
+
+        function playBeamSound() {
+            if (!audioCtx) return;
+            let osc = audioCtx.createOscillator(); let gain = audioCtx.createGain();
+            osc.connect(gain).connect(masterGain);
+            osc.type = 'square';
+            osc.frequency.setValueAtTime(900, audioCtx.currentTime);
+            osc.frequency.exponentialRampToValueAtTime(50, audioCtx.currentTime + 1.2);
+            gain.gain.setValueAtTime(0.6, audioCtx.currentTime);
+            gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 1.2);
+            osc.start(); osc.stop(audioCtx.currentTime + 1.4);
+        }
+
+        // ================= 3. 完整载入：第4代经典多轨旋转法阵模型 =================
+        function createTextTexture(textStr) {
+            const canvas = document.createElement('canvas'); canvas.width = 1024; canvas.height = 1024;
+            const ctx = canvas.getContext('2d'); ctx.translate(512, 512);
+            ctx.font = `bold 34px 'Segoe UI', monospace`; ctx.fillStyle = '#ffffff'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+            let fullText = textStr.repeat(8); const angleStep = (Math.PI * 2) / fullText.length;
+            for (let i = 0; i < fullText.length; i++) { ctx.save(); ctx.rotate(i * angleStep); ctx.fillText(fullText[i], 0, -450); ctx.restore(); }
+            const texture = new THREE.CanvasTexture(canvas); texture.anisotropy = renderer3D.capabilities.getMaxAnisotropy(); return texture;
+        }
+
+        const runetex1 = createTextTexture(customRuneText);
+        const runetex2 = createTextTexture(customRuneText + "  ★  ");
+
+        function buildMagicCircle() {
+            const group = new THREE.Group();
+            const mats = {
+                glow: new THREE.MeshBasicMaterial({ color: 0xffaa00, wireframe: true, transparent: true, opacity: 0.8, blending: THREE.AdditiveBlending, depthWrite: false }),
+                solid: new THREE.MeshBasicMaterial({ color: 0xffaa00, transparent: true, opacity: 0.6, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide }),
+                innerRune: new THREE.MeshBasicMaterial({ map: runetex1, color: 0xffcc00, transparent: true, opacity: 1.0, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide }),
+                outerRune: new THREE.MeshBasicMaterial({ map: runetex2, color: 0xffee44, transparent: true, opacity: 1.0, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide }),
+                shield: new THREE.MeshBasicMaterial({ color: 0xff4400, wireframe: true, transparent: true, opacity: 0.1, blending: THREE.AdditiveBlending, depthWrite: false }),
+                beam: new THREE.MeshBasicMaterial({ color: 0xddffff, transparent: true, opacity: 1.0, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide })
+            };
+
+            const coreSphere = new THREE.Mesh(new THREE.IcosahedronGeometry(25, 1), mats.glow); group.add(coreSphere);
+            const torus1 = new THREE.Mesh(new THREE.TorusGeometry(40, 1, 8, 32), mats.glow); torus1.rotation.x = Math.PI/2; group.add(torus1);
+            const innerRing = new THREE.Mesh(new THREE.PlaneGeometry(240, 240), mats.innerRune); group.add(innerRing);
+
+            const l3Group = new THREE.Group();
+            const sqGeo = new THREE.RingGeometry(80, 83, 4);
+            const sq1 = new THREE.Mesh(sqGeo, mats.solid); const sq2 = new THREE.Mesh(sqGeo, mats.solid); sq2.rotation.z = Math.PI/4;
+            l3Group.add(sq1); l3Group.add(sq2);
+            for(let i=0; i<4; i++) {
+                const node = new THREE.Mesh(new THREE.TorusGeometry(12, 1.5, 8, 16), mats.glow);
+                node.position.set(Math.cos(i*Math.PI/2)*82, Math.sin(i*Math.PI/2)*82, 0); l3Group.add(node);
+            }
+            group.add(l3Group);
+
+            const outerRing = new THREE.Mesh(new THREE.PlaneGeometry(380, 380), mats.outerRune); group.add(outerRing);
+            const outerBorder = new THREE.Mesh(new THREE.TorusGeometry(200, 1.5, 8, 64), mats.glow); group.add(outerBorder);
+
+            const shieldGeo = new THREE.SphereGeometry(320, 24, 24);
+            const superShield = new THREE.Mesh(shieldGeo, mats.shield); superShield.visible = false; group.add(superShield);
+
+            // 完美垂直解算：使长光束初始沿 Z 轴正向延伸，确保绝对垂直于法阵平面
+            const beamGeo = new THREE.CylinderGeometry(20, 110, 5000, 32);
+            beamGeo.translate(0, 2500, 0); beamGeo.rotateX(Math.PI / 2);  
+            const beam = new THREE.Mesh(beamGeo, mats.beam); beam.visible = false; group.add(beam);
+
+            return { group, mats, coreSphere, torus1, innerRing, outerRing, l3Group, superShield, beam };
+        }
+
+        const armaments = [
+            { visible: false, x:0, y:0, smoothX:0, smoothY:0, smoothQuat: new THREE.Quaternion(), scale:1, quat: new THREE.Quaternion(), state: 'IDLE', charge: 0, beamTime: 0, model: buildMagicCircle(), audio: null },
+            { visible: false, x:0, y:0, smoothX:0, smoothY:0, smoothQuat: new THREE.Quaternion(), scale:1, quat: new THREE.Quaternion(), state: 'IDLE', charge: 0, beamTime: 0, model: buildMagicCircle(), audio: null }
+        ];
+        scene.add(armaments[0].model.group); scene.add(armaments[1].model.group);
+
+        // ================= 4. 骨架捕获与智能姿态解算模块 =================
+        function onResults(results) {
+            if (!isEngineActive) return;
+
+            const now = performance.now(); frameCount++;
+            if (now - lastFrameTime >= 1000) { fpsDisplay.innerText = `FPS: ${frameCount}`; frameCount = 0; lastFrameTime = now; }
+
+            ctx2d.save(); ctx2d.clearRect(0, 0, canvas2d.width, canvas2d.height);
+            
+            // 绘制中层神经网络发光骨架
+            if (results.multiHandLandmarks) {
+                for (const landmarks of results.multiHandLandmarks) {
+                    drawConnectors(ctx2d, landmarks, HAND_CONNECTIONS, { color: '#00e5ff', lineWidth: 3 });
+                    drawLandmarks(ctx2d, landmarks, { color: '#ffffff', lineWidth: 1, radius: 3 });
+                }
+            }
+
+            armaments[0].visible = false; armaments[1].visible = false;
+            let currentStatus = '<span style="color:#aaa">Waiting...</span>';
+
+            if (results.multiHandLandmarks) {
+                let count = Math.min(results.multiHandLandmarks.length, 2);
+                for (let i = 0; i < count; i++) {
+                    const marks = results.multiHandLandmarks[i];
+                    
+                    // ★ 空间结构不变量算法：不论手心手背，完美解决多视角下握拳识别的盲区
+                    let openFingers = 0;
+                    if (getDist3D(marks[8], marks[0]) > getDist3D(marks[6], marks[0])) openFingers++;  
+                    if (getDist3D(marks[12], marks[0]) > getDist3D(marks[10], marks[0])) openFingers++; 
+                    if (getDist3D(marks[16], marks[0]) > getDist3D(marks[14], marks[0])) openFingers++; 
+                    if (getDist3D(marks[20], marks[0]) > getDist3D(marks[18], marks[0])) openFingers++; 
+                    const isFist = openFingers <= 1;
+
+                    const palm = marks[9];
+                    let vFov = camera3D.fov * Math.PI / 180;
+                    let visibleHeight = 2 * Math.tan(vFov / 2) * camera3D.position.z;
+                    let visibleWidth = visibleHeight * camera3D.aspect;
+                    
+                    // ★ 空间坐标重对齐校准：彻底逆转“手往左法阵往右”的方向性冲突
+                    armaments[i].x = (0.5 - palm.x) * visibleWidth; 
+                    armaments[i].y = -(palm.y - 0.5) * visibleHeight;
+                    armaments[i].scale = Math.min(Math.max(getDist3D(marks[0], marks[9]) * 8, 0.4), 2.0);
+                    armaments[i].visible = true;
+
+                    // 计算完备的手掌法线扭转矩阵
+                    let p0 = new THREE.Vector3(marks[0].x, marks[0].y, marks[0].z * 2);
+                    let p9 = new THREE.Vector3(marks[9].x, marks[9].y, marks[9].z * 2);
+                    let p5 = new THREE.Vector3(marks[5].x, marks[5].y, marks[5].z * 2);
+                    let p17 = new THREE.Vector3(marks[17].x, marks[17].y, marks[17].z * 2);
+                    let vecUp = new THREE.Vector3().subVectors(p0, p9).normalize(); 
+                    let vecRight = new THREE.Vector3().subVectors(p17, p5).normalize();
+                    let vecNormal = new THREE.Vector3().crossVectors(vecRight, vecUp).normalize();
+                    vecRight.crossVectors(vecUp, vecNormal).normalize();
+                    let rotMatrix = new THREE.Matrix4().makeBasis(vecRight, vecUp, vecNormal);
+                    armaments[i].quat.setFromRotationMatrix(rotMatrix);
+
+                    // 多时段能量状态机调度
+                    let arm = armaments[i];
+                    if (arm.state === 'IDLE') {
+                        if (isFist) arm.state = 'CHARGING';
+                    } 
+                    else if (arm.state === 'CHARGING') {
+                        if (isFist) {
+                            arm.charge += 0.015; 
+                            if (arm.charge > 1.0) arm.charge = 1.0;
+                            currentStatus = `<span class="alert">⚡ CHARGING [${Math.floor(arm.charge*100)}%]</span>`;
+                        } else {
+                            if (arm.charge >= 0.5) {
+                                arm.state = 'FIRING'; arm.beamTime = 1.0; arm.charge = 0;
+                                playBeamSound(); cameraShakeTrauma = 0.6;
+                            } else {
+                                arm.state = 'IDLE'; arm.charge = 0;
+                            }
+                        }
+                    } 
+                    else if (arm.state === 'FIRING') {
+                        currentStatus = `<span class="highlight">✨ BEAM EMITTING!</span>`;
+                    }
+                }
+            }
+            gestureDisplay.innerHTML = `Status: ${currentStatus}`; ctx2d.restore();
+        }
+
+        // ================= 5. 系统链接与初始化 =================
+        document.getElementById('start-btn').addEventListener('click', () => {
+            document.getElementById('start-panel').style.display = 'none';
+            initAudio();
+            isEngineActive = true;
+
+            armaments[0].audio = createChargeSound();
+            armaments[1].audio = createChargeSound();
+
+            const hands = new Hands({locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`});
+            hands.setOptions({ maxNumHands: 2, modelComplexity: 1, minDetectionConfidence: 0.6, minTrackingConfidence: 0.6 });
+            hands.onResults(onResults);
+
+            const cameraPipe = new Camera(videoElement, {
+                onFrame: async () => { await hands.send({image: videoElement}); },
+                width: 1280, height: 720
+            });
+            cameraPipe.start();
+        });
+
+        // ================= 6. 3D 高动态渲染驱动循环 =================
+        const colorCache = new THREE.Color();
+        let globalTime = 0; let cameraShakeTrauma = 0;
+
+        function applyColors(mdl, hue) {
+            colorCache.setHSL(hue / 360, 1.0, 0.6);
+            mdl.mats.glow.color.copy(colorCache); mdl.mats.solid.color.copy(colorCache);
+            colorCache.setHSL((hue - 20) / 360, 1.0, 0.7); mdl.mats.innerRune.color.copy(colorCache);
+            colorCache.setHSL((hue + 30) / 360, 1.0, 0.7); mdl.mats.outerRune.color.copy(colorCache);
+            colorCache.setHSL((hue + 20) / 360, 0.2, 0.95); mdl.mats.beam.color.copy(colorCache); 
+            colorCache.setHSL((hue + 10) / 360, 1.0, 0.5); mdl.mats.shield.color.copy(colorCache);
+        }
+
+        function animate() {
+            requestAnimationFrame(animate);
+            if (!isEngineActive) return;
+
+            globalTime += 0.02;
+
+            if (cameraShakeTrauma > 0) {
+                cameraShakeTrauma -= 0.02;
+                let shakeAmt = cameraShakeTrauma * cameraShakeTrauma * 55; 
+                camera3D.position.x = (Math.random() - 0.5) * shakeAmt; camera3D.position.y = (Math.random() - 0.5) * shakeAmt;
+            } else {
+                camera3D.position.x = 0; camera3D.position.y = 0;
+            }
+
+            for(let i=0; i<2; i++) {
+                let arm = armaments[i]; let mdl = arm.model;
+
+                if (arm.visible) {
+                    mdl.group.visible = true;
+                    
+                    // 一阶低通滤波：平滑滤除骨骼抖动噪声
+                    arm.smoothX += (arm.x - arm.smoothX) * 0.25;
+                    arm.smoothY += (arm.y - arm.smoothY) * 0.25;
+                    arm.smoothQuat.slerp(arm.quat, 0.2);
+
+                    mdl.group.position.x = arm.smoothX;
+                    mdl.group.position.y = arm.smoothY;
+                    mdl.group.position.z = 0; 
+                    mdl.group.quaternion.copy(arm.smoothQuat);
+
+                    let displayScale = arm.scale;
+                    let targetHue = 45; // 圣金粒子基调颜色
+
+                    // ★ 彻底修复：将动态变量梯度变化完全锁定在 .gain.gain 节点属性对象上
+                    if (arm.state === 'IDLE') {
+                        mdl.superShield.visible = false; mdl.beam.visible = false;
+                        mdl.mats.innerRune.opacity = 1.0; mdl.mats.outerRune.opacity = 1.0;
+                        if(arm.audio) { arm.audio.gain.gain.setTargetAtTime(0, audioCtx.currentTime, 0.1); }
+                    } 
+                    else if (arm.state === 'CHARGING') {
+                        displayScale *= (0.3 + arm.charge * 0.9);
+                        targetHue = 15 - arm.charge * 15; // 蓄力向暴虐的暗赤橙色偏移
+
+                        if (arm.charge >= 1.0) {
+                            mdl.superShield.visible = true;
+                            mdl.superShield.scale.setScalar(1.0 + Math.sin(globalTime * 15) * 0.03);
+                            mdl.mats.shield.opacity = 0.15 + Math.sin(globalTime * 22) * 0.08;
+                        } else {
+                            mdl.superShield.visible = false;
+                        }
+
+                        if(arm.audio) {
+                            arm.audio.osc.frequency.setTargetAtTime(160 + arm.charge * 680, audioCtx.currentTime, 0.1);
+                            arm.audio.gain.gain.setTargetAtTime(0.05 + arm.charge * 0.2, audioCtx.currentTime, 0.1);
+                        }
+                    } 
+                    else if (arm.state === 'FIRING') {
+                        targetHue = 195; // 粒子激发态亮白蓝色
+                        mdl.superShield.visible = false; mdl.beam.visible = true;
+
+                        // ★ 慢速线性推进光束动画控制逻辑（显著延长光波持续时间，实现饱满的持续喷射）
+                        arm.beamTime -= 0.012; 
+                        mdl.mats.beam.opacity = Math.min(1.0, arm.beamTime * 1.5);
+                        mdl.mats.innerRune.opacity = arm.beamTime;
+                        mdl.mats.outerRune.opacity = arm.beamTime;
+                        
+                        // 纵向推进伸展计算
+                        let beamGrowth = Math.min(1.0, (1.0 - arm.beamTime) * 6.0);
+                        
+                        // 横向随时间向轴心慢速坍缩变细，轴向保持高能拉伸，保证绝对垂直于法阵表面
+                        mdl.beam.scale.set(arm.beamTime * 1.5, beamGrowth, arm.beamTime * 1.5); 
+
+                        if (arm.beamTime <= 0) {
+                            arm.state = 'IDLE'; mdl.beam.visible = false;
+                        }
+                        if(arm.audio) { arm.audio.gain.gain.setTargetAtTime(0, audioCtx.currentTime, 0.1); }
+                    }
+
+                    mdl.group.scale.setScalar(displayScale);
+                    applyColors(mdl, targetHue);
+
+                    let rot = globalTime * (arm.state === 'CHARGING' ? 6.0 : 1.0);
+                    mdl.coreSphere.rotation.x = rot; mdl.coreSphere.rotation.y = rot * 1.2;
+                    mdl.torus1.rotation.y = rot * 1.5; mdl.innerRing.rotation.z = -rot * 0.3;
+                    mdl.outerRing.rotation.z = rot * 0.2;
+                } else {
+                    mdl.group.visible = false;
+                    if(arm.audio) { arm.audio.gain.gain.setTargetAtTime(0, audioCtx.currentTime, 0.1); }
+                    arm.state = 'IDLE'; arm.charge = 0;
+                }
+            }
+
+            composer.render();
+        }
+        animate();
+    </script>
+</body>
+</html>

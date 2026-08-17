@@ -1,0 +1,360 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <title>隔空施法 - 双模铭文终极版</title>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+    <style>
+        body, html { margin: 0; padding: 0; width: 100%; height: 100%; background-color: #020104; overflow: hidden; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; }
+        .input_video { display: none; }
+        .output_canvas { display: block; width: 100%; height: 100%; }
+        
+        /* 玻璃拟态控制台 UI */
+        #ui-panel {
+            position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+            background: rgba(10, 8, 20, 0.85); border: 1px solid rgba(0, 229, 255, 0.4);
+            padding: 30px 40px; border-radius: 16px; color: #fff; width: 340px;
+            box-shadow: 0 0 40px rgba(0, 229, 255, 0.15); backdrop-filter: blur(12px);
+            z-index: 100; text-align: left; transition: all 0.5s cubic-bezier(0.4, 0, 0.2, 1);
+        }
+        #ui-panel h2 { margin: 0 0 25px 0; color: #00e5ff; font-weight: 300; letter-spacing: 2px; text-align: center; }
+        .form-group { margin-bottom: 18px; }
+        .form-group label { display: flex; justify-content: space-between; font-size: 13px; color: #aaa; margin-bottom: 8px; }
+        .val-display { color: #00e5ff; font-weight: bold; }
+        
+        input[type="range"] { width: 100%; accent-color: #00e5ff; cursor: pointer; }
+        select { width: 100%; padding: 8px; background: rgba(0,0,0,0.6); color: #00e5ff; border: 1px solid rgba(0, 229, 255, 0.4); border-radius: 6px; outline: none; cursor: pointer; font-size: 14px; }
+        select option { background: #0a0814; }
+        
+        /* 自定义铭文输入框样式 */
+        #custom-rune-group { display: none; /* 默认隐藏，选中自定义时显示 */ }
+        #input-runes {
+            width: 100%; padding: 10px; background: rgba(0,0,0,0.6); color: #00e5ff;
+            border: 1px solid rgba(0, 229, 255, 0.4); border-radius: 6px; outline: none;
+            font-family: 'Segoe UI', monospace; font-size: 14px; box-sizing: border-box; letter-spacing: 2px;
+            transition: all 0.3s;
+        }
+        #input-runes:focus { border-color: #fff; box-shadow: 0 0 15px rgba(0, 229, 255, 0.5); }
+
+        #start-btn {
+            width: 100%; padding: 14px; margin-top: 15px; background: #00e5ff; color: #000;
+            border: none; border-radius: 8px; font-size: 15px; font-weight: bold; cursor: pointer;
+            box-shadow: 0 0 15px rgba(0, 229, 255, 0.3); transition: 0.3s;
+        }
+        #start-btn:hover { background: #fff; box-shadow: 0 0 25px rgba(255, 255, 255, 0.8); transform: translateY(-2px); }
+
+        #loading-text { 
+            position: absolute; top: 40px; left: 50%; transform: translateX(-50%); 
+            color: #00e5ff; font-family: monospace; font-size: 15px; 
+            text-shadow: 0 0 10px #00e5ff; pointer-events: none; z-index: 50; display: none;
+        }
+    </style>
+</head>
+<body>
+
+    <div id="ui-panel">
+        <h2>银河法阵控制台</h2>
+        
+        <div class="form-group">
+            <label><span>秘术铭文模式</span></label>
+            <select id="select-rune-mode">
+                <option value="default">远古卢恩符文 (原汁原味)</option>
+                <option value="custom">自定义专属字符 (支持中英)</option>
+            </select>
+        </div>
+
+        <div class="form-group" id="custom-rune-group">
+            <label><span>输入自定义字符</span></label>
+            <input type="text" id="input-runes" value="急急如律令">
+        </div>
+
+        <div class="form-group">
+            <label><span>时空轴转速</span><span class="val-display" id="val-speed">1.5x</span></label>
+            <input type="range" id="slider-speed" min="0.5" max="3.0" step="0.1" value="1.5">
+        </div>
+
+        <div class="form-group">
+            <label><span>法阵繁复度 (层数)</span><span class="val-display" id="val-layers">4 级</span></label>
+            <input type="range" id="slider-layers" min="1" max="5" step="1" value="4">
+        </div>
+
+        <div class="form-group">
+            <label><span>能量色谱共鸣</span></label>
+            <select id="select-color">
+                <option value="mixed">幻彩流动 (RGB流光)</option>
+                <option value="galaxy">深空银河 (青紫冰冷)</option>
+                <option value="gold">耀斑太阳 (秘术金黄)</option>
+                <option value="crimson">混沌猩红 (深渊火红)</option>
+            </select>
+        </div>
+
+        <button id="start-btn">激活神经链路与传感器</button>
+    </div>
+
+    <div id="loading-text">正在启动 MediaPipe 视觉引擎，请在摄像头前张开双手...</div>
+    <video class="input_video"></video>
+    <canvas class="output_canvas" id="magicCanvas"></canvas>
+
+    <script>
+        const videoElement = document.getElementsByClassName('input_video')[0];
+        const canvas = document.getElementById('magicCanvas');
+        const ctx = canvas.getContext('2d');
+        
+        const uiPanel = document.getElementById('ui-panel');
+        const loadingText = document.getElementById('loading-text');
+        const customRuneGroup = document.getElementById('custom-rune-group');
+        const inputRunes = document.getElementById('input-runes');
+        
+        let userSpeed = 1.5;
+        let userLayers = 4;
+        let userTheme = 'mixed';
+        let isEngineActive = false;
+        
+        let currentMode = 'default';
+        let customRuneText = inputRunes.value;
+
+        // 默认内置的高清古符文
+        const defaultMysticRunes = "ᚠᚢᚦᚨᚱᚲᚷᚹᚺᚾᛁᛃᛇᛈᛉᛊᛏᛒᛖᛗᛚᛜᛟᛞΔΘΛΞΣΦΨΩ ";
+        const defaultOuterRunes = "JUAEFDS M/ZDSF AUPWEQR SDFMH LAGFVDS ARCDOPODA ";
+
+        // ================= 离屏贴图引擎 =================
+        let cacheInner, cacheOuter, cacheSuper;
+
+        function updateRuneCaches() {
+            if (currentMode === 'default') {
+                // 使用默认的高清古代符文
+                cacheInner = buildTextCache(90, defaultMysticRunes, 13, 2);  
+                cacheOuter = buildTextCache(205, defaultOuterRunes, 16, 2); 
+                cacheSuper = buildTextCache(260, defaultMysticRunes, 18, 4); 
+            } else {
+                // 使用用户自定义的字符
+                let textToUse = customRuneText.trim().length > 0 ? customRuneText : "★";
+                cacheInner = buildTextCache(90, textToUse, 14, 3);  
+                cacheOuter = buildTextCache(205, textToUse, 16, 4); 
+                cacheSuper = buildTextCache(260, textToUse, 20, 6); 
+            }
+        }
+
+        function buildTextCache(radius, textStr, fontSize, repeatCount) {
+            const size = (radius + fontSize * 2) * 2;
+            const c = document.createElement('canvas');
+            c.width = size; c.height = size;
+            const cx = c.getContext('2d');
+            cx.translate(size/2, size/2);
+            cx.font = `bold ${fontSize}px 'Segoe UI', monospace`;
+            cx.fillStyle = '#ffffff'; cx.textAlign = 'center'; cx.textBaseline = 'middle';
+
+            let fullText = textStr.repeat(repeatCount); 
+            const angleStep = (Math.PI * 2) / fullText.length;
+            for (let i = 0; i < fullText.length; i++) {
+                cx.save(); cx.rotate(i * angleStep); cx.fillText(fullText[i], 0, -radius); cx.restore();
+            }
+            return { canvas: c, size: size };
+        }
+
+        // 初始化生成缓存
+        updateRuneCaches();
+
+        // ================= UI 实时监听反馈 =================
+        document.getElementById('select-rune-mode').addEventListener('change', (e) => {
+            currentMode = e.target.value;
+            // 切换输入框的显示状态
+            customRuneGroup.style.display = (currentMode === 'custom') ? 'block' : 'none';
+            updateRuneCaches(); 
+        });
+
+        inputRunes.addEventListener('input', (e) => {
+            customRuneText = e.target.value;
+            if (currentMode === 'custom') updateRuneCaches(); 
+        });
+
+        document.getElementById('slider-speed').addEventListener('input', (e) => {
+            userSpeed = parseFloat(e.target.value); document.getElementById('val-speed').innerText = userSpeed.toFixed(1) + 'x';
+        });
+        document.getElementById('slider-layers').addEventListener('input', (e) => {
+            userLayers = parseInt(e.target.value); document.getElementById('val-layers').innerText = userLayers + ' 级';
+        });
+        document.getElementById('select-color').addEventListener('change', (e) => {
+            userTheme = e.target.value;
+        });
+
+        function resizeCanvas() { canvas.width = window.innerWidth; canvas.height = window.innerHeight; }
+        window.addEventListener('resize', resizeCanvas);
+        resizeCanvas();
+
+        let curr1 = { x: canvas.width / 2, y: canvas.height / 2 };
+        let curr2 = { x: canvas.width / 2, y: canvas.height / 2 };
+        let activeHands = []; 
+        let baseAngle = 0; let globalHue = 0; 
+
+        function drawPolygon(ctx, radius, sides, offsetAngle = 0) {
+            ctx.beginPath();
+            for (let i = 0; i < sides; i++) {
+                let angle = offsetAngle + (i * Math.PI * 2) / sides;
+                let x = Math.cos(angle) * radius; let y = Math.sin(angle) * radius;
+                if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+            }
+            ctx.closePath(); ctx.stroke();
+        }
+
+        // ================= 启动流程 (含姿态判定) =================
+        document.getElementById('start-btn').addEventListener('click', () => {
+            uiPanel.style.transform = 'translate(-50%, -60%) scale(0.9)';
+            uiPanel.style.opacity = '0';
+            setTimeout(() => { uiPanel.style.display = 'none'; }, 500);
+            loadingText.style.display = 'block';
+            isEngineActive = true;
+
+            const hands = new Hands({locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`});
+            hands.setOptions({ maxNumHands: 2, modelComplexity: 0, minDetectionConfidence: 0.6, minTrackingConfidence: 0.6 });
+            
+            hands.onResults((results) => {
+                loadingText.style.display = 'none'; 
+                activeHands = [];
+                
+                if (results.multiHandLandmarks) {
+                    let count = Math.min(results.multiHandLandmarks.length, 2);
+                    for (let i = 0; i < count; i++) {
+                        const marks = results.multiHandLandmarks[i];
+                        
+                        // 姿态计算校验 (张开 vs 握拳)
+                        const getDist = (p1, p2) => Math.sqrt(Math.pow(p1.x - p2.x, 2) + Math.pow(p1.y - p2.y, 2));
+                        const wrist = marks[0]; 
+                        
+                        let openFingers = 0;
+                        if (getDist(wrist, marks[8]) > getDist(wrist, marks[5])) openFingers++;  
+                        if (getDist(wrist, marks[12]) > getDist(wrist, marks[9])) openFingers++; 
+                        if (getDist(wrist, marks[16]) > getDist(wrist, marks[13])) openFingers++; 
+                        if (getDist(wrist, marks[20]) > getDist(wrist, marks[17])) openFingers++; 
+                        
+                        // 仅当至少 3 根手指伸展时，才判定为施法
+                        if (openFingers >= 3) {
+                            const palm = marks[9]; 
+                            activeHands.push({ x: (1 - palm.x) * canvas.width, y: palm.y * canvas.height });
+                        }
+                    }
+                }
+            });
+
+            const camera = new Camera(videoElement, {
+                onFrame: async () => { await hands.send({image: videoElement}); },
+                width: 1280, height: 720
+            });
+            camera.start();
+        });
+
+        // ================= 核心渲染引擎 =================
+        function renderCircle(x, y, scaleMultiplier, isSuper, hueParam) {
+            ctx.save(); ctx.translate(x, y); ctx.scale(scaleMultiplier, scaleMultiplier);
+
+            let baseHue = hueParam;
+            if (userTheme === 'mixed') baseHue = (globalHue + hueParam) % 360;
+            else if (userTheme === 'galaxy') baseHue = 210 + (hueParam % 60);
+            else if (userTheme === 'gold') baseHue = 35 + (hueParam % 15);
+            else if (userTheme === 'crimson') baseHue = 350 + (hueParam % 20);
+
+            ctx.shadowColor = `hsl(${baseHue}, 100%, 60%)`;
+            ctx.strokeStyle = `hsl(${(baseHue + 30) % 360}, 100%, 75%)`;
+            ctx.fillStyle = `hsl(${(baseHue - 20) % 360}, 100%, 70%)`;
+            let localAngle = isSuper ? baseAngle * 0.8 : baseAngle;
+            ctx.shadowBlur = 15; 
+
+            if (userLayers >= 1) {
+                ctx.lineWidth = 1.5; ctx.beginPath(); ctx.arc(0, 0, 5, 0, Math.PI * 2); ctx.fill(); 
+                drawPolygon(ctx, 16, 3, localAngle * 2); drawPolygon(ctx, 16, 3, -localAngle * 2 + Math.PI);
+                ctx.lineWidth = 1; ctx.beginPath(); ctx.arc(0, 0, 26, 0, Math.PI * 2); ctx.stroke();
+                ctx.beginPath(); ctx.arc(0, 0, 45, 0, Math.PI * 2); ctx.stroke();
+            }
+
+            const starRadius = 155;
+            if (userLayers >= 2) {
+                ctx.beginPath(); ctx.arc(0, 0, 60, 0, Math.PI * 2); ctx.stroke();
+                ctx.save(); ctx.rotate(-localAngle * 1.5); ctx.drawImage(cacheInner.canvas, -cacheInner.size/2, -cacheInner.size/2); ctx.restore();
+                ctx.beginPath(); ctx.arc(0, 0, 102, 0, Math.PI * 2); ctx.stroke();
+                ctx.save(); ctx.rotate(localAngle * 0.5); ctx.lineWidth = 2;
+                drawPolygon(ctx, starRadius, 4, 0); drawPolygon(ctx, starRadius, 4, Math.PI / 4);
+                ctx.beginPath(); ctx.arc(0, 0, starRadius, 0, Math.PI * 2); ctx.stroke(); ctx.restore();
+            }
+
+            if (userLayers >= 3) {
+                ctx.save(); ctx.rotate(localAngle * 0.5); ctx.lineWidth = 1;
+                ctx.strokeStyle = `hsla(${(baseHue + 60) % 360}, 100%, 70%, 0.5)`;
+                drawPolygon(ctx, starRadius * 0.765, 8, Math.PI / 8); 
+                ctx.strokeStyle = `hsl(${(baseHue + 30) % 360}, 100%, 75%)`;
+                const nodeAngles = [0, Math.PI/2, Math.PI, Math.PI * 1.5];
+                nodeAngles.forEach(angle => {
+                    let nx = Math.cos(angle) * starRadius; let ny = Math.sin(angle) * starRadius;
+                    ctx.save(); ctx.translate(nx, ny); drawPolygon(ctx, 12, 4, -localAngle * 3); 
+                    ctx.lineWidth = 1.5; ctx.beginPath(); ctx.arc(0, 0, 24, 0, Math.PI * 2); ctx.stroke(); 
+                    ctx.beginPath(); ctx.arc(0, 0, 6, 0, Math.PI * 2); ctx.fill(); ctx.restore();
+                });
+                ctx.restore(); 
+            }
+
+            if (userLayers >= 4) {
+                ctx.lineWidth = 1.5; ctx.beginPath(); ctx.arc(0, 0, 185, 0, Math.PI * 2); ctx.stroke(); 
+                ctx.save(); ctx.rotate(localAngle * 0.8); ctx.drawImage(cacheOuter.canvas, -cacheOuter.size/2, -cacheOuter.size/2); ctx.restore();
+                ctx.beginPath(); ctx.arc(0, 0, 215, 0, Math.PI * 2); ctx.stroke();
+            }
+
+            if (userLayers >= 5) {
+                ctx.save(); ctx.rotate(-localAngle * 0.4); ctx.lineWidth = 3; ctx.setLineDash([4, 12]); 
+                ctx.beginPath(); ctx.arc(0, 0, 222, 0, Math.PI * 2); ctx.stroke();
+                ctx.lineWidth = 1; ctx.setLineDash([10, 15, 2, 15]); ctx.beginPath(); ctx.arc(0, 0, 230, 0, Math.PI * 2); ctx.stroke();
+                ctx.setLineDash([]); ctx.lineWidth = 0.5; ctx.beginPath(); ctx.arc(0, 0, 235, 0, Math.PI * 2); ctx.stroke(); ctx.restore();
+            }
+
+            if (isSuper) {
+                ctx.save(); ctx.rotate(localAngle * 1.2); ctx.drawImage(cacheSuper.canvas, -cacheSuper.size/2, -cacheSuper.size/2); ctx.restore();
+                ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(0, 0, 275, 0, Math.PI * 2); ctx.stroke();
+                ctx.save(); ctx.rotate(-localAngle * 0.6); ctx.strokeStyle = `hsla(${(baseHue + 90) % 360}, 100%, 75%, 0.7)`;
+                drawPolygon(ctx, 295, 12, 0); ctx.restore();
+                ctx.strokeStyle = `hsl(${baseHue}, 100%, 65%)`; ctx.setLineDash([6, 12, 2, 18]); ctx.lineWidth = 3;
+                ctx.beginPath(); ctx.arc(0, 0, 310, 0, Math.PI * 2); ctx.stroke(); ctx.setLineDash([]);
+            }
+            ctx.restore();
+        }
+
+        // ================= 帧循环 =================
+        function render() {
+            const bgGradient = ctx.createRadialGradient(canvas.width/2, canvas.height/2, 50, canvas.width/2, canvas.height/2, 800);
+            bgGradient.addColorStop(0, 'rgba(8, 5, 15, 0.45)'); 
+            bgGradient.addColorStop(1, 'rgba(0, 0, 0, 0.45)');  
+            ctx.fillStyle = bgGradient; ctx.fillRect(0, 0, canvas.width, canvas.height);
+            ctx.globalCompositeOperation = 'lighter';
+            
+            baseAngle += (0.010 * userSpeed); 
+            globalHue = (globalHue + 0.8) % 360; 
+
+            if (!isEngineActive || activeHands.length === 0) {
+                curr1.x += (canvas.width / 2 - curr1.x) * 0.1; curr1.y += (canvas.height / 2 - curr1.y) * 0.1;
+                ctx.globalAlpha = isEngineActive ? 0.3 : 1.0; 
+                renderCircle(curr1.x, curr1.y, 0.75, false, globalHue);
+                ctx.globalAlpha = 1.0;
+            } 
+            else if (activeHands.length === 1) {
+                curr1.x += (activeHands[0].x - curr1.x) * 0.15; curr1.y += (activeHands[0].y - curr1.y) * 0.15;
+                renderCircle(curr1.x, curr1.y, 0.9, false, globalHue);
+            } 
+            else if (activeHands.length === 2) {
+                curr1.x += (activeHands[0].x - curr1.x) * 0.15; curr1.y += (activeHands[0].y - curr1.y) * 0.15;
+                curr2.x += (activeHands[1].x - curr2.x) * 0.15; curr2.y += (activeHands[1].y - curr2.y) * 0.15;
+                let dist = Math.sqrt(Math.pow(curr1.x - curr2.x, 2) + Math.pow(curr1.y - curr2.y, 2));
+
+                if (dist < 200) {
+                    let midX = (curr1.x + curr2.x) / 2; let midY = (curr1.y + curr2.y) / 2;
+                    renderCircle(midX, midY, 1.4, true, globalHue + 320);
+                } else {
+                    renderCircle(curr1.x, curr1.y, 0.85, false, globalHue);
+                    renderCircle(curr2.x, curr2.y, 0.85, false, globalHue + 180);
+                }
+            }
+            ctx.globalCompositeOperation = 'source-over';
+            requestAnimationFrame(render);
+        }
+
+        render(); 
+    </script>
+</body>
+</html>

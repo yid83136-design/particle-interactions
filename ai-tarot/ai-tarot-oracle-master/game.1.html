@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <title>手部骨架追踪与姿态识别</title>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+    <style>
+        body, html { 
+            margin: 0; padding: 0; width: 100%; height: 100%; 
+            background-color: #000; overflow: hidden; font-family: 'Segoe UI', sans-serif; 
+        }
+        /* 隐藏原始视频标签，仅通过 canvas 渲染 */
+        .input_video { display: none; }
+        .output_canvas { 
+            display: block; width: 100%; height: 100%; 
+            /* 对画面进行水平翻转，使其像照镜子一样自然 */
+            transform: scaleX(-1); 
+        }
+        
+        /* 顶部状态信息面板 */
+        #status-panel {
+            position: absolute; top: 20px; left: 20px;
+            background: rgba(0, 0, 0, 0.7); border: 1px solid #00e5ff;
+            padding: 15px 20px; border-radius: 8px; color: #fff; z-index: 10;
+            box-shadow: 0 0 15px rgba(0, 229, 255, 0.2);
+            pointer-events: none;
+        }
+        .status-title { font-size: 14px; color: #00e5ff; font-weight: bold; margin-bottom: 8px; letter-spacing: 1px; }
+        .status-text { font-size: 16px; font-family: monospace; }
+        .highlight { color: #00ff00; font-weight: bold; }
+        .alert { color: #ff3366; font-weight: bold; }
+    </style>
+</head>
+<body>
+
+    <div id="status-panel">
+        <div class="status-title">SYSTEM STATUS</div>
+        <div class="status-text" id="fps-display">FPS: --</div>
+        <div class="status-text" id="gesture-display">Gesture: <span style="color:#aaa">Waiting...</span></div>
+    </div>
+
+    <video class="input_video"></video>
+    <canvas class="output_canvas" id="main-canvas"></canvas>
+
+    <script>
+        const videoElement = document.querySelector('.input_video');
+        const canvasElement = document.getElementById('main-canvas');
+        const canvasCtx = canvasElement.getContext('2d');
+        const gestureDisplay = document.getElementById('gesture-display');
+        const fpsDisplay = document.getElementById('fps-display');
+
+        let lastFrameTime = performance.now();
+        let frameCount = 0;
+
+        // 调整 Canvas 尺寸以匹配窗口
+        function resizeCanvas() {
+            canvasElement.width = window.innerWidth;
+            canvasElement.height = window.innerHeight;
+        }
+        window.addEventListener('resize', resizeCanvas);
+        resizeCanvas();
+
+        // 辅助函数：计算两点间的欧氏距离
+        function getDistance(p1, p2) {
+            return Math.sqrt(Math.pow(p1.x - p2.x, 2) + Math.pow(p1.y - p2.y, 2));
+        }
+
+        // 核心渲染与识别回调函数
+        function onResults(results) {
+            // FPS 计算
+            const now = performance.now();
+            frameCount++;
+            if (now - lastFrameTime >= 1000) {
+                fpsDisplay.innerText = `FPS: ${frameCount}`;
+                frameCount = 0;
+                lastFrameTime = now;
+            }
+
+            canvasCtx.save();
+            canvasCtx.clearRect(0, 0, canvasElement.width, canvasElement.height);
+
+            // 1. 绘制原始摄像头画面
+            if (results.image) {
+                // 计算保持比例的拉伸绘制
+                const videoRatio = results.image.width / results.image.height;
+                const canvasRatio = canvasElement.width / canvasElement.height;
+                let drawWidth, drawHeight, offsetX = 0, offsetY = 0;
+
+                if (canvasRatio > videoRatio) {
+                    drawWidth = canvasElement.width;
+                    drawHeight = canvasElement.width / videoRatio;
+                    offsetY = (canvasElement.height - drawHeight) / 2;
+                } else {
+                    drawHeight = canvasElement.height;
+                    drawWidth = canvasElement.height * videoRatio;
+                    offsetX = (canvasElement.width - drawWidth) / 2;
+                }
+                canvasCtx.drawImage(results.image, offsetX, offsetY, drawWidth, drawHeight);
+            }
+
+            // 2. 图像暗化处理 (实现背景暗化突出骨架的效果)
+            canvasCtx.fillStyle = 'rgba(0, 0, 0, 0.65)'; // 0.65 为暗化程度，可根据需求调节
+            canvasCtx.fillRect(0, 0, canvasElement.width, canvasElement.height);
+
+            // 3. 骨架绘制与姿态识别
+            let currentGestureText = '<span style="color:#aaa">None</span>';
+
+            if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+                for (let i = 0; i < results.multiHandLandmarks.length; i++) {
+                    const landmarks = results.multiHandLandmarks[i];
+                    const handedness = results.multiHandedness[i].label; // "Left" 或 "Right"
+
+                    // 使用 MediaPipe 官方绘制工具绘制极其清晰的连线和关节点
+                    drawConnectors(canvasCtx, landmarks, HAND_CONNECTIONS, { color: '#00e5ff', lineWidth: 3 });
+                    drawLandmarks(canvasCtx, landmarks, { color: '#ffffff', lineWidth: 2, radius: 4 });
+
+                    // 姿态逻辑分析：比对指尖与指根到手腕的距离
+                    const wrist = landmarks[0];
+                    let openFingers = 0;
+                    
+                    // 索引 8, 12, 16, 20 分别为食指、中指、无名指、小拇指的指尖
+                    // 索引 5, 9, 13, 17 分别为对应的指根关节点
+                    if (getDistance(wrist, landmarks[8]) > getDistance(wrist, landmarks[5])) openFingers++;
+                    if (getDistance(wrist, landmarks[12]) > getDistance(wrist, landmarks[9])) openFingers++;
+                    if (getDistance(wrist, landmarks[16]) > getDistance(wrist, landmarks[13])) openFingers++;
+                    if (getDistance(wrist, landmarks[20]) > getDistance(wrist, landmarks[17])) openFingers++;
+
+                    // 判定标准：超过两根手指伸出视为张开，否则视为握拳
+                    const isFist = openFingers <= 1;
+                    const gestureLabel = isFist ? "FIST (握拳)" : "OPEN (张开)";
+                    const gestureStyle = isFist ? "alert" : "highlight";
+
+                    currentGestureText = `<span class="${gestureStyle}">${handedness}: ${gestureLabel}</span>`;
+
+                    // 额外视觉反馈：在手部上方绘制状态文字
+                    // 注意：由于 Canvas 被水平翻转了，坐标计算需要基于原生比例，但 CanvasAPI 绘制文本不受镜像影响（只要在翻转后绘制）
+                    const palm = landmarks[9];
+                    const textX = palm.x * canvasElement.width;
+                    const textY = palm.y * canvasElement.height - 80;
+                    
+                    canvasCtx.save();
+                    // 为了让文字在翻转的画布上不倒写，对文字本身进行二次翻转
+                    canvasCtx.translate(textX, textY);
+                    canvasCtx.scale(-1, 1); 
+                    canvasCtx.font = "bold 24px monospace";
+                    canvasCtx.fillStyle = isFist ? "#ff3366" : "#00ff00";
+                    canvasCtx.textAlign = "center";
+                    canvasCtx.fillText(isFist ? "FIST" : "OPEN", 0, 0);
+                    canvasCtx.restore();
+                }
+            }
+
+            gestureDisplay.innerHTML = `Gesture: ${currentGestureText}`;
+            canvasCtx.restore();
+        }
+
+        // ================= 启动流程 =================
+        const hands = new Hands({
+            locateFile: (file) => {
+                return `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`;
+            }
+        });
+
+        // 模型配置：限制识别2只手，追踪精度设定为 0.7
+        hands.setOptions({
+            maxNumHands: 2,
+            modelComplexity: 1,
+            minDetectionConfidence: 0.7,
+            minTrackingConfidence: 0.7
+        });
+        hands.onResults(onResults);
+
+        // 初始化摄像头源
+        const camera = new Camera(videoElement, {
+            onFrame: async () => {
+                await hands.send({image: videoElement});
+            },
+            width: 1280,
+            height: 720
+        });
+
+        // 启动系统
+        camera.start();
+    </script>
+</body>
+</html>

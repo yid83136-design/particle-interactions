@@ -1,0 +1,17 @@
+# 重复副本（模板内的 Desktop 备份）
+ai-tarot/ai-tarot-oracle-master/Desktop/
+
+# Node
+node_modules/
+
+# Python
+__pycache__/
+*.pyc
+
+# 运行时
+*.log
+
+# 环境变量与密钥（敏感，绝不上传）
+.env
+*.pem
+*.key
