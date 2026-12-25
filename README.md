@@ -1,5 +1,7 @@
 # 赛博粒子交互 · 创意项目集
 
+[![License: MITNC-1.1](https://img.shields.io/badge/License-MITNC--1.1-red.svg)](https://github.com/the-shop/mitnc/blob/v1.1/LICENSE)
+
 基于 **Three.js + MediaPipe** 的粒子特效与互动创意网页合集。
 
 ## 包含项目
