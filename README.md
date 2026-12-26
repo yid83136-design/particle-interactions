@@ -1,6 +1,7 @@
 # 赛博粒子交互 · 创意项目集
 
 [![License: MITNC-1.1](https://img.shields.io/badge/License-MITNC--1.1-red.svg)](https://github.com/the-shop/mitnc/blob/v1.1/LICENSE)
+[![Live Demo](https://img.shields.io/badge/Live%20Demo-GitHub%20Pages-00C7B7?logo=three.js&logoColor=white)](https://yid83136-design.github.io/particle-interactions/)
 
 基于 **Three.js + MediaPipe** 的粒子特效与互动创意网页合集。
 
@@ -31,3 +32,13 @@ npm install && npm start   # 或 node server.js
 ## 安全说明
 
 - DeepSeek API Key 通过环境变量 `DEEPSEEK_API_KEY` 读取，仓库不包含任何密钥文件（`.env` 已被 `.gitignore` 排除）
+
+---
+
+## 🌐 English Summary
+
+**`particle-interactions`** is an interactive WebGL creative coding showcase built with **Three.js** and **MediaPipe Hand Tracking**:
+- **3D Gesture Particle Realms (`v2.1` – `v3.0`)**: Real-time webcam hand-gesture particle manipulation with Cyberpunk HUD & dual-finger rotary controls.
+- **Customizable Festive Particle Trees & Sacred Geometry Arrays**: Single-file zero-build HTML experiences ready to run in any modern browser.
+- **AI Tarot Star Array (`ai-tarot/`)**: 3D interactive Tarot card spread paired with DeepSeek AI interpretation via an environment-variable configured proxy.
+- **Live Gallery**: https://yid83136-design.github.io/particle-interactions/

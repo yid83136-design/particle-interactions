@@ -15,3 +15,9 @@ __pycache__/
 .env
 *.pem
 *.key
+
+# Vite cache
+.vite/
+**/.vite/
+.DS_Store
+Thumbs.db
